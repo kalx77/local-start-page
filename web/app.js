@@ -7,7 +7,7 @@ const DEFAULT_BG = '#0f0f1a';
 const DEFAULT_SEARCH_URL = 'https://www.google.com/search?q=%s';
 const DEFAULT_GROUP_W = 3;
 const DRAG_THRESHOLD = 4;
-const MIN_ROW_PX = 120;
+const GAP_PX = 16;
 const MAX_ROWS = 1000;
 
 const ICONS = {
@@ -193,88 +193,124 @@ async function loadConfig() {
 	if (changed) saveConfig();
 }
 
-// ── Layout ─────────────────────────────────────────────────────────────────
+// ── Layout (masonry) ───────────────────────────────────────────────────────
 
-function addCells(set, x, y, w, h) {
-	for (let dy = 0; dy < h; dy++)
-		for (let dx = 0; dx < w; dx++)
-			set.add(`${x + dx},${y + dy}`);
+/**
+ * Порядок укладки групп. Поле y хранит ранг: группы укладываются по возрастанию y,
+ * при равенстве — слева направо.
+ */
+function layoutOrder() {
+	return state.groups
+		.map((g, i) => i)
+		.sort((a, b) => state.groups[a].y - state.groups[b].y || state.groups[a].x - state.groups[b].x || a - b);
 }
 
-function occupiedCells(excludeIdx = -1) {
-	const cells = new Set();
-	state.groups.forEach((g, i) => {
-		if (i !== excludeIdx) addCells(cells, g.x, g.y, g.w, g.h);
-	});
-	return cells;
+function setOrder(order) {
+	order.forEach((gi, rank) => { state.groups[gi].y = rank; });
 }
 
-function fits(x, y, w, h, occupied) {
-	if (x < 0 || y < 0 || x + w > COLS || y + h > MAX_ROWS) return false;
-	for (let dy = 0; dy < h; dy++)
-		for (let dx = 0; dx < w; dx++)
-			if (occupied.has(`${x + dx},${y + dy}`)) return false;
-	return true;
-}
-
-function findFreeSlot(w, h, occupied = occupiedCells()) {
-	for (let y = 0; y < MAX_ROWS; y++)
-		for (let x = 0; x + w <= COLS; x++)
-			if (fits(x, y, w, h, occupied)) return { x, y };
-	return { x: 0, y: MAX_ROWS - h };
-}
-
-/** Приводит размеры к допустимым и раздвигает пересекающиеся группы. Возвращает true, если что-то поменялось. */
+/** Приводит x/w к границам сетки и перенумеровывает y в ранги 0..n-1. Возвращает true, если что-то поменялось. */
 function normalizeLayout() {
-	const occupied = new Set();
 	let changed = false;
 	state.groups.forEach((g) => {
 		const w = clamp(Number.isInteger(g.w) && g.w > 0 ? g.w : DEFAULT_GROUP_W, 1, COLS);
-		const h = clamp(Number.isInteger(g.h) && g.h > 0 ? g.h : 1, 1, MAX_ROWS);
-		const x = Number.isInteger(g.x) ? g.x : -1;
-		const y = Number.isInteger(g.y) ? g.y : -1;
-		if (g.w !== w || g.h !== h) changed = true;
-		g.w = w;
-		g.h = h;
-		if (fits(x, y, w, h, occupied)) {
-			g.x = x;
-			g.y = y;
-		} else {
-			const slot = findFreeSlot(w, h, occupied);
-			g.x = slot.x;
-			g.y = slot.y;
+		const x = clamp(Number.isInteger(g.x) ? g.x : 0, 0, COLS - w);
+		const y = Number.isInteger(g.y) && g.y >= 0 ? g.y : MAX_ROWS - 1;
+		if (g.w !== w || g.x !== x || g.y !== y) changed = true;
+		Object.assign(g, { x, y, w });
+	});
+	layoutOrder().forEach((gi, rank) => {
+		if (state.groups[gi].y !== rank) {
+			state.groups[gi].y = rank;
 			changed = true;
 		}
-		addCells(occupied, g.x, g.y, g.w, g.h);
 	});
 	return changed;
 }
 
-function placeGroup(node, g, w = g.w, h = g.h, x = g.x, y = g.y) {
-	node.style.setProperty('--col', `${x + 1} / span ${w}`);
-	node.style.setProperty('--row', `${y + 1} / span ${h}`);
-	node.style.setProperty('--w', w);
-	node.style.order = y * COLS + x;
-}
-
-function gridMetrics() {
-	const grid = $('groups');
-	const rect = grid.getBoundingClientRect();
-	const cs = getComputedStyle(grid);
-	const colGap = parseFloat(cs.columnGap) || 0;
-	const rowGap = parseFloat(cs.rowGap) || 0;
-	const rows = cs.gridTemplateRows.split(' ').map(parseFloat).filter((n) => !Number.isNaN(n));
-	return { rect, rowGap, rows, colPitch: (rect.width + colGap) / COLS };
-}
-
-function rowFromY(m, y) {
-	let top = m.rect.top;
-	for (let i = 0; i < m.rows.length; i++) {
-		const bottom = top + m.rows[i];
-		if (y < bottom + m.rowGap / 2) return i;
-		top = bottom + m.rowGap;
+/**
+ * Раскладка «столбиками»: каждая группа встаёт под самую низкую из групп в своих колонках с отступом GAP_PX.
+ * overrides позволяет подменить x/w отдельных групп (для предпросмотра во время перетаскивания).
+ */
+function computeLayout(order, heights, overrides = {}) {
+	const skyline = new Array(COLS).fill(0);
+	const pos = {};
+	for (const gi of order) {
+		const { x, w } = { ...state.groups[gi], ...overrides[gi] };
+		const top = Math.max(...skyline.slice(x, x + w));
+		pos[gi] = { x, w, top };
+		for (let c = x; c < x + w; c++) skyline[c] = top + heights[gi] + GAP_PX;
 	}
-	return m.rows.length + Math.max(0, Math.floor((y - top) / (MIN_ROW_PX + m.rowGap)));
+	return { pos, skyline, height: Math.max(0, ...skyline.map((v) => v - GAP_PX)) };
+}
+
+function columnGeometry() {
+	const width = $('groups').clientWidth;
+	const colW = (width - GAP_PX * (COLS - 1)) / COLS;
+	return { colW, pitch: colW + GAP_PX, spanWidth: (w) => w * colW + (w - 1) * GAP_PX };
+}
+
+/** Предпросмотр раскладки во время перетаскивания или ресайза: { order, overrides }. */
+let layoutPreview = null;
+
+function measureHeights(nodes) {
+	const heights = {};
+	nodes.forEach((n) => { heights[Number(n.dataset.gi)] = n.offsetHeight; });
+	return heights;
+}
+
+/** Расставляет группы на странице. В компактном режиме раскладкой занимается CSS-сетка. */
+function layout() {
+	const container = $('groups');
+	const nodes = [...container.querySelectorAll(':scope > .group')];
+	if (isCompact()) {
+		nodes.forEach((n) => {
+			n.style.left = '';
+			n.style.top = '';
+			n.style.width = '';
+		});
+		container.style.height = '';
+		return;
+	}
+	const visible = nodes.filter((n) => !n.classList.contains('search-hidden'));
+	const overrides = layoutPreview?.overrides || {};
+	const geo = columnGeometry();
+	visible.forEach((n) => {
+		const gi = Number(n.dataset.gi);
+		n.style.width = `${geo.spanWidth({ ...state.groups[gi], ...overrides[gi] }.w)}px`;
+	});
+	const heights = layoutPreview?.heights || measureHeights(visible);
+	const order = (layoutPreview?.order || layoutOrder()).filter((gi) => heights[gi] !== undefined);
+	const { pos, height } = computeLayout(order, heights, overrides);
+	visible.forEach((n) => {
+		const p = pos[Number(n.dataset.gi)];
+		n.style.left = `${p.x * geo.pitch}px`;
+		n.style.top = `${p.top}px`;
+	});
+	container.style.height = `${height}px`;
+}
+
+let layoutFrame = 0;
+
+function scheduleLayout() {
+	if (layoutFrame) return;
+	layoutFrame = requestAnimationFrame(() => {
+		layoutFrame = 0;
+		layout();
+	});
+}
+
+const groupResizeObserver = new ResizeObserver(scheduleLayout);
+window.matchMedia('(max-width: 900px)').addEventListener('change', layout);
+
+/** Колонка для новой группы ширины w: та, где стопка сейчас ниже всего. */
+function lowestColumn(w) {
+	const nodes = [...document.querySelectorAll('#groups > .group')];
+	const { skyline } = computeLayout(layoutOrder(), measureHeights(nodes));
+	let best = 0;
+	for (let x = 0; x + w <= COLS; x++)
+		if (Math.max(...skyline.slice(x, x + w)) < Math.max(...skyline.slice(best, best + w))) best = x;
+	return best;
 }
 
 // ── Background ─────────────────────────────────────────────────────────────
@@ -422,11 +458,30 @@ function hexLuminance(color) {
 /** Элемент, который должен получить фокус после следующей перерисовки (для клавиатурных действий). */
 let pendingFocus = null;
 
+/**
+ * Перерисовывает группы. Новые узлы стартуют с координат своих предшественников,
+ * поэтому анимируются только реальные перемещения, а новые группы появляются сразу на месте.
+ */
 function render() {
 	const container = $('groups');
-	container.replaceChildren(...state.groups.map(renderGroup));
+	const previous = {};
+	container.querySelectorAll(':scope > .group').forEach((n) => {
+		previous[n.dataset.gi] = { left: n.style.left, top: n.style.top };
+	});
+	const nodes = state.groups.map(renderGroup);
+	nodes.forEach((n) => {
+		const prev = previous[n.dataset.gi];
+		if (prev) Object.assign(n.style, prev);
+		else n.classList.add('no-anim');
+	});
+	container.replaceChildren(...nodes);
 	$('empty').classList.toggle('hidden', state.groups.length > 0);
 	applySearch();
+	groupResizeObserver.disconnect();
+	groupResizeObserver.observe(container);
+	container.querySelectorAll(':scope > .group').forEach((n) => groupResizeObserver.observe(n));
+	if (!container.classList.contains('animated')) requestAnimationFrame(() => container.classList.add('animated'));
+	requestAnimationFrame(() => nodes.forEach((n) => n.classList.remove('no-anim')));
 	if (pendingFocus) {
 		const { gi, li } = pendingFocus;
 		const selector = li == null
@@ -443,7 +498,7 @@ function renderGroup(group, gi) {
 	node.setAttribute('aria-label', group.name);
 	node.classList.toggle('group--collapsed', !!group.collapsed);
 	node.classList.toggle('group--tiles', group.view === 'tiles');
-	placeGroup(node, group);
+	node.style.order = group.y;
 	if (group.color) {
 		node.classList.add('group--custom');
 		node.style.setProperty('--group-bg', group.color);
@@ -476,7 +531,7 @@ function renderGroup(group, gi) {
 	header.addEventListener('keydown', (e) => onGroupKey(e, gi));
 	if (isEditing()) {
 		header.tabIndex = 0;
-		header.title = 'Alt+arrows: move · Alt+Shift+arrows: resize · Enter: edit · Delete: remove';
+		header.title = 'Alt+arrows: move · Alt+Shift+←/→: width · Enter: edit · Delete: remove';
 	}
 
 	const list = el('ul', group.view === 'tiles' ? 'links links--tiles' : 'links');
@@ -491,14 +546,11 @@ function renderGroup(group, gi) {
 	add.append(svgIcon('plus'), document.createTextNode('Add link'));
 	add.addEventListener('click', () => openLinkModal(gi, null));
 
-	const handleX = el('div', 'resize-handle resize-handle--x edit-only');
-	handleX.title = 'Drag to change width';
-	handleX.addEventListener('pointerdown', (e) => startResize(e, gi, 'x'));
-	const handleY = el('div', 'resize-handle resize-handle--y edit-only');
-	handleY.title = 'Drag to change height';
-	handleY.addEventListener('pointerdown', (e) => startResize(e, gi, 'y'));
+	const handle = el('div', 'resize-handle resize-handle--x edit-only');
+	handle.title = 'Drag to change width';
+	handle.addEventListener('pointerdown', (e) => startResize(e, gi));
 
-	node.append(header, list, add, handleX, handleY);
+	node.append(header, list, add, handle);
 	return node;
 }
 
@@ -559,27 +611,15 @@ function startMove(e, gi) {
 	};
 }
 
-function startResize(e, gi, axis) {
+function startResize(e, gi) {
 	if (!isEditing() || isCompact() || e.button !== 0) return;
 	e.preventDefault();
 	e.stopPropagation();
-	const g = state.groups[gi];
-	const node = groupEl(gi);
 	const handle = e.currentTarget;
 	handle.classList.add('active');
 	document.body.classList.add('gesture');
-	gesture = {
-		type: axis === 'x' ? 'resize-x' : 'resize-y',
-		gi,
-		node,
-		handle,
-		startY: e.clientY,
-		startH: g.h,
-		rowH: node.getBoundingClientRect().height / g.h,
-		w: g.w,
-		h: g.h,
-		active: true,
-	};
+	gesture = { type: 'resize', gi, node: groupEl(gi), handle, w: state.groups[gi].w, active: true };
+	layoutPreview = { overrides: {} };
 }
 
 function activateMove() {
@@ -590,10 +630,25 @@ function activateMove() {
 	g.ghost.removeAttribute('data-gi');
 	g.ghost.style.width = `${g.width}px`;
 	document.body.appendChild(g.ghost);
-	g.placeholder = el('div', 'drop-placeholder');
-	$('groups').appendChild(g.placeholder);
+	g.heights = measureHeights([...document.querySelectorAll('#groups > .group')]);
 	g.node.classList.add('dragging');
 	document.body.classList.add('gesture');
+}
+
+/**
+ * Подбирает место в порядке укладки, при котором перетаскиваемая группа окажется ближе всего
+ * к положению «призрака» по вертикали.
+ */
+function bestInsertion(gi, x, targetTop, heights) {
+	const base = layoutOrder().filter((i) => i !== gi);
+	let best = null;
+	for (let i = 0; i <= base.length; i++) {
+		const order = [...base.slice(0, i), gi, ...base.slice(i)];
+		const { pos } = computeLayout(order, heights, { [gi]: { x } });
+		const dist = Math.abs(pos[gi].top - targetTop);
+		if (!best || dist < best.dist - 0.5) best = { order, dist };
+	}
+	return best.order;
 }
 
 function updateMove(e) {
@@ -608,40 +663,28 @@ function updateMove(e) {
 	g.ghost.style.top = `${top}px`;
 
 	const group = state.groups[g.gi];
-	const m = gridMetrics();
-	const x = clamp(Math.round((left - m.rect.left) / m.colPitch), 0, COLS - group.w);
-	const y = clamp(rowFromY(m, top + 16), 0, MAX_ROWS - group.h);
-	const blocked = !fits(x, y, group.w, group.h, occupiedCells(g.gi));
-	g.target = { x, y, blocked };
-	placeGroup(g.placeholder, group, group.w, group.h, x, y);
-	g.placeholder.classList.toggle('blocked', blocked);
+	const rect = $('groups').getBoundingClientRect();
+	const x = clamp(Math.round((left - rect.left) / columnGeometry().pitch), 0, COLS - group.w);
+	const order = bestInsertion(g.gi, x, top - rect.top, g.heights);
+	g.target = { x, order };
+	layoutPreview = { order, overrides: { [g.gi]: { x } }, heights: g.heights };
+	layout();
 }
 
-function updateResizeX(e) {
+function updateResize(e) {
 	const g = gesture;
 	const group = state.groups[g.gi];
-	const m = gridMetrics();
-	const col = Math.floor((e.clientX - m.rect.left) / m.colPitch);
-	let w = clamp(col - group.x + 1, 1, COLS - group.x);
-	const occupied = occupiedCells(g.gi);
-	while (w > 1 && !fits(group.x, group.y, w, group.h, occupied)) w--;
-	g.w = w;
-	placeGroup(g.node, group, w, group.h);
-}
-
-function updateResizeY(e) {
-	const g = gesture;
-	const group = state.groups[g.gi];
-	let h = Math.max(1, Math.round(g.startH + (e.clientY - g.startY) / g.rowH));
-	const occupied = occupiedCells(g.gi);
-	while (h > 1 && !fits(group.x, group.y, group.w, h, occupied)) h--;
-	g.h = h;
-	placeGroup(g.node, group, group.w, h);
+	const rect = $('groups').getBoundingClientRect();
+	const col = Math.floor((e.clientX - rect.left) / columnGeometry().pitch);
+	g.w = clamp(col - group.x + 1, 1, COLS - group.x);
+	layoutPreview = { overrides: { [g.gi]: { w: g.w } } };
+	layout();
 }
 
 function endGesture(apply) {
 	const g = gesture;
 	gesture = null;
+	layoutPreview = null;
 	document.body.classList.remove('gesture');
 	if (!g || !g.active) return;
 
@@ -649,23 +692,20 @@ function endGesture(apply) {
 	setTimeout(() => { suppressClick = false; }, 0);
 
 	g.ghost?.remove();
-	g.placeholder?.remove();
 	g.handle?.classList.remove('active');
 
 	const group = state.groups[g.gi];
 	let changed = false;
-	if (apply && g.type === 'move' && g.target && !g.target.blocked
-		&& (g.target.x !== group.x || g.target.y !== group.y)) {
-		group.x = g.target.x;
-		group.y = g.target.y;
-		changed = true;
+	if (apply && g.type === 'move' && g.target) {
+		const before = layoutOrder().join();
+		if (g.target.x !== group.x || g.target.order.join() !== before) {
+			group.x = g.target.x;
+			setOrder(g.target.order);
+			changed = true;
+		}
 	}
-	if (apply && g.type === 'resize-x' && g.w !== group.w) {
+	if (apply && g.type === 'resize' && g.w !== group.w) {
 		group.w = g.w;
-		changed = true;
-	}
-	if (apply && g.type === 'resize-y' && g.h !== group.h) {
-		group.h = g.h;
 		changed = true;
 	}
 	if (changed) saveConfig();
@@ -675,8 +715,7 @@ function endGesture(apply) {
 document.addEventListener('pointermove', (e) => {
 	if (!gesture) return;
 	if (gesture.type === 'move') updateMove(e);
-	else if (gesture.type === 'resize-x') updateResizeX(e);
-	else updateResizeY(e);
+	else updateResize(e);
 });
 document.addEventListener('pointerup', () => endGesture(true));
 document.addEventListener('pointercancel', () => endGesture(false));
@@ -751,9 +790,7 @@ function onLinkDrop(e) {
 // ── Keyboard editing ───────────────────────────────────────────────────────
 
 function groupsInVisualOrder() {
-	return state.groups
-		.map((g, i) => i)
-		.sort((a, b) => state.groups[a].y - state.groups[b].y || state.groups[a].x - state.groups[b].x);
+	return layoutOrder();
 }
 
 /** Сдвигает ссылку на позицию вверх/вниз; на краю группы переносит её в соседнюю группу. */
@@ -791,6 +828,21 @@ function onLinkKey(e, gi, li) {
 	}
 }
 
+/** Переставляет группу выше/ниже ближайшей группы, делящей с ней хотя бы одну колонку. */
+function moveInStack(gi, dir) {
+	const g = state.groups[gi];
+	const overlaps = (o) => o.x < g.x + g.w && g.x < o.x + o.w;
+	const order = layoutOrder();
+	const pos = order.indexOf(gi);
+	let j = pos + dir;
+	while (j >= 0 && j < order.length && !overlaps(state.groups[order[j]])) j += dir;
+	if (j < 0 || j >= order.length) return false;
+	order.splice(pos, 1);
+	order.splice(j, 0, gi);
+	setOrder(order);
+	return true;
+}
+
 const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 function onGroupKey(e, gi) {
@@ -799,11 +851,16 @@ function onGroupKey(e, gi) {
 	if (e.altKey && ARROWS[e.key]) {
 		e.preventDefault();
 		const [dx, dy] = ARROWS[e.key];
-		const next = e.shiftKey
-			? { x: g.x, y: g.y, w: g.w + dx, h: g.h + dy }
-			: { x: g.x + dx, y: g.y + dy, w: g.w, h: g.h };
-		if (next.w < 1 || next.h < 1 || !fits(next.x, next.y, next.w, next.h, occupiedCells(gi))) return;
-		Object.assign(g, next);
+		if (dy !== 0 && e.shiftKey) return;
+		if (dy !== 0) {
+			if (!moveInStack(gi, dy)) return;
+		} else if (e.shiftKey) {
+			if (g.w + dx < 1 || g.x + g.w + dx > COLS) return;
+			g.w += dx;
+		} else {
+			if (g.x + dx < 0 || g.x + dx + g.w > COLS) return;
+			g.x += dx;
+		}
 		pendingFocus = { gi };
 		commit();
 	} else if (e.key === 'Enter') {
@@ -831,10 +888,9 @@ $('btn-edit').addEventListener('click', () => setEditing(!isEditing()));
 // ── Group & link actions ───────────────────────────────────────────────────
 
 function addGroup() {
-	const slot = findFreeSlot(DEFAULT_GROUP_W, 1);
 	state.groups.push({
 		name: 'New group', color: '', collapsed: false, links: [],
-		x: slot.x, y: slot.y, w: DEFAULT_GROUP_W, h: 1,
+		x: lowestColumn(DEFAULT_GROUP_W), y: state.groups.length, w: DEFAULT_GROUP_W, h: 1,
 	});
 	commit();
 	openGroupModal(state.groups.length - 1, true);
@@ -1127,6 +1183,7 @@ function applySearch() {
 	const active = searchMatches[searchActive];
 	if (active) active.row.classList.add('search-active');
 	$('search-hint').textContent = !q ? '' : active ? `↵ ${active.link.name}` : '↵ search the web';
+	layout();
 }
 
 function openUrl(url, newTab) {
