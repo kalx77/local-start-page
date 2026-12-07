@@ -119,7 +119,7 @@ tail -f /tmp/local-start-page.log
 
 ```toml
 version = 1                                     # config format version (managed automatically)
-background = "#0f0f1a"                          # empty — theme default
+background = "url(/background-default.png)"     # built-in image; "#0f0f1a" or empty — theme color
 search_url = "https://www.google.com/search?q=%s" # web search for queries without matches
 port = 1221
 

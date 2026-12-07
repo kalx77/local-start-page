@@ -30,3 +30,15 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Local runtime data (created by running the app from the repo root)
+/config.toml
+/background.*
+/favicons/
+/start-page
+/local-start-page
+
+# e2e test dependencies
+e2e/node_modules/
+
+.DS_Store
