@@ -1,7 +1,8 @@
 'use strict';
 
 const COLS = 12;
-const CONFIG_VERSION = 1;
+const CONFIG_VERSION = 2;
+const DEFAULT_CLOCK_SIZE = 100;
 const DEFAULT_BG = '#0f0f1a';
 const DEFAULT_SEARCH_URL = 'https://www.google.com/search?q=%s';
 const DEFAULT_GROUP_W = 3;
@@ -171,6 +172,13 @@ async function loadConfig() {
 		g.name ||= 'Group';
 	});
 	let changed = normalizeLayout();
+	if ((state.version || 0) < 2) {
+		if (state.hide_clock) {
+			state.hide_time = true;
+			state.hide_date = true;
+		}
+		delete state.hide_clock;
+	}
 	if (state.version !== CONFIG_VERSION) {
 		state.version = CONFIG_VERSION;
 		changed = true;
@@ -180,7 +188,7 @@ async function loadConfig() {
 		changed = true;
 	}
 	applyBackground();
-	applyClock();
+	applyHeader();
 	render();
 	if (changed) saveConfig();
 }
@@ -301,11 +309,34 @@ function updateClock() {
 	$('clock-date').textContent = date.charAt(0).toLocaleUpperCase() + date.slice(1);
 }
 
-/** Показывает или прячет часы; обновление выравнивается по началу каждой минуты. */
-function applyClock(show = !state.hide_clock) {
-	$('clock').classList.toggle('hidden', !show);
+/** Настройки шапки из сохранённого конфига. */
+function headerOptions() {
+	return {
+		search: !state.hide_search,
+		time: !state.hide_time,
+		date: !state.hide_date,
+		size: state.clock_size || DEFAULT_CLOCK_SIZE,
+	};
+}
+
+/**
+ * Применяет настройки шапки: поиск, время, дата и масштаб часов.
+ * Обновление часов выравнивается по началу каждой минуты.
+ */
+function applyHeader(opts = headerOptions()) {
+	$('search-box').classList.toggle('hidden', !opts.search);
+	if (!opts.search && $('search').value) {
+		$('search').value = '';
+		applySearch();
+	}
+
+	const showClock = opts.time || opts.date;
+	$('clock').classList.toggle('hidden', !showClock);
+	$('clock-time').classList.toggle('hidden', !opts.time);
+	$('clock-date').classList.toggle('hidden', !opts.date);
+	$('clock').style.setProperty('--clock-scale', opts.size / 100);
 	clearTimeout(clockTimer);
-	if (!show) return;
+	if (!showClock) return;
 	updateClock();
 	const tick = () => {
 		updateClock();
@@ -315,7 +346,7 @@ function applyClock(show = !state.hide_clock) {
 }
 
 document.addEventListener('visibilitychange', () => {
-	if (!document.hidden && !state.hide_clock) updateClock();
+	if (!document.hidden && !$('clock').classList.contains('hidden')) updateClock();
 });
 
 // ── Icons ──────────────────────────────────────────────────────────────────
@@ -967,7 +998,12 @@ $('btn-settings').addEventListener('click', () => {
 	$('bg-color-picker').value = /^#[0-9a-f]{6}$/i.test(v) ? v : DEFAULT_BG;
 	$('search-url').value = state.search_url || DEFAULT_SEARCH_URL;
 	$('search-url').setCustomValidity('');
-	$('show-clock').checked = !state.hide_clock;
+	const header = headerOptions();
+	$('show-search').checked = header.search;
+	$('show-time').checked = header.time;
+	$('show-date').checked = header.date;
+	$('clock-size').value = header.size;
+	syncClockSizeControl();
 	$('modal-settings').returnValue = '';
 	$('modal-settings').showModal();
 });
@@ -993,13 +1029,33 @@ $('bg-file').addEventListener('change', (e) => {
 });
 
 $('search-url').addEventListener('input', () => $('search-url').setCustomValidity(''));
-$('show-clock').addEventListener('change', (e) => applyClock(e.target.checked));
+/** Настройки шапки из формы — для предпросмотра и сохранения. */
+function formHeaderOptions() {
+	return {
+		search: $('show-search').checked,
+		time: $('show-time').checked,
+		date: $('show-date').checked,
+		size: Number($('clock-size').value) || DEFAULT_CLOCK_SIZE,
+	};
+}
+
+function syncClockSizeControl() {
+	$('clock-size-value').textContent = `${$('clock-size').value}%`;
+	$('clock-size').disabled = !$('show-time').checked && !$('show-date').checked;
+}
+
+['show-search', 'show-time', 'show-date', 'clock-size'].forEach((id) => {
+	$(id).addEventListener('input', () => {
+		syncClockSizeControl();
+		applyHeader(formHeaderOptions());
+	});
+});
 
 $('modal-settings').addEventListener('close', () => {
 	if ($('modal-settings').returnValue !== 'saved') {
 		resetPendingBg();
 		applyBackground();
-		applyClock();
+		applyHeader();
 	}
 });
 
@@ -1027,12 +1083,16 @@ $('form-settings').addEventListener('submit', async (e) => {
 	}
 	state.background = background;
 	state.search_url = searchUrl;
-	state.hide_clock = !$('show-clock').checked;
+	const header = formHeaderOptions();
+	state.hide_search = !header.search;
+	state.hide_time = !header.time;
+	state.hide_date = !header.date;
+	state.clock_size = header.size === DEFAULT_CLOCK_SIZE ? 0 : header.size;
 	$('modal-settings').returnValue = 'saved';
 	$('modal-settings').close('saved');
 	resetPendingBg();
 	applyBackground();
-	applyClock();
+	applyHeader();
 	saveConfig();
 });
 
@@ -1119,6 +1179,8 @@ document.addEventListener('keydown', (e) => {
 	if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
 	if (e.key === 'Escape' && isEditing()) {
 		setEditing(false);
+	} else if (state.hide_search) {
+		return;
 	} else if (e.key === '/') {
 		e.preventDefault();
 		$('search').focus();

@@ -7,7 +7,8 @@ with a custom background and per-group colors, and jump to any link from the key
 
 - **Search** — press `/` (or just start typing), filter links by name, URL or group; `↑`/`↓` to pick, `Enter` to open
   (`Cmd/Ctrl+Enter` — new tab); with no match `Enter` searches the web
-- **Clock** — current time and date in your browser's locale above the search (can be turned off in Settings)
+- **Clock** — current time and date in your browser's locale above the search; in Settings the time, the date and
+  the search bar can each be turned off, and the clock can be scaled from 50% to 200%
 - **Link groups** — draggable, horizontally and vertically resizable (multi-row), collapsible,
   with custom background color per group
 - **Links** — site icons, emoji or custom icon URL; drag links to reorder them or move between groups;
@@ -122,10 +123,13 @@ tail -f /tmp/local-start-page.log
 `config.toml` is created automatically on first run.
 
 ```toml
-version = 1                                     # config format version (managed automatically)
+version = 2                                     # config format version (managed automatically)
 background = "url(/background-default.png)"     # built-in image; "#0f0f1a" or empty — theme color
 search_url = "https://www.google.com/search?q=%s" # web search for queries without matches
-hide_clock = false                              # hide the clock and date
+hide_time = false                               # hide the clock
+hide_date = false                               # hide the date
+clock_size = 0                                  # clock scale in percent, 50..200 (0 — default 100%)
+hide_search = false                             # hide the search bar (also disables "/" and type-to-search)
 port = 1221
 
 [[group]]
@@ -158,7 +162,7 @@ Click **Edit** in the bottom-right toolbar to enter edit mode. Available actions
 | Reorder / move links | Drag a link within its group or into another group |
 | Delete link | Click the trash icon next to a link (Undo in the toast) |
 | Add group | Click **+ Group** in the toolbar |
-| Background, web search | Click **Settings** in the toolbar |
+| Background, web search, clock, search bar | Click **Settings** in the toolbar |
 | Leave edit mode | Click **Done** or press `Esc` |
 
 Keyboard (edit mode, `Tab` to a group header or a link):

@@ -41,6 +41,8 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 		if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push('console: ' + m.text());
 	});
 	const faviconHits = {};
+	let pageLoads = 0;
+	page.on('load', () => { pageLoads += 1; });
 	page.on('request', (r) => {
 		const u = new URL(r.url());
 		if (u.pathname === '/api/favicon') {
@@ -57,7 +59,7 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	const orphan = c.groups[2];
 	check('orphan group placed without overlap', orphan.x === 6 && orphan.y === 0 && orphan.w === 3,
 		JSON.stringify({ x: orphan.x, y: orphan.y, w: orphan.w }));
-	check('version and search_url saved', c.version === 1 && c.search_url.includes('%s'));
+	check('version and search_url saved', c.version === 2 && c.search_url.includes('%s'));
 
 	// Часы
 	const clock = await page.evaluate(() => ({
@@ -293,21 +295,66 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	const hasImage = await page.evaluate(() => document.body.classList.contains('has-image'));
 	check('glass mode enabled', hasImage);
 
-	// Часы выключаются и включаются в настройках
-	const toggleClock = async () => {
+	// Настройки шапки: время, дата, размер часов, поиск
+	const openSettings = async () => {
 		await page.click('#btn-settings');
 		await page.waitForSelector('#modal-settings[open]');
-		await page.click('#show-clock');
+	};
+	const saveSettings = async () => {
 		await page.click('#form-settings .btn-primary');
 		await sleep(400);
 	};
-	await toggleClock();
+	const isHidden = (sel) => page.$eval(sel, (n) => n.classList.contains('hidden') || n.offsetParent === null);
+	const setRange = (value) => page.$eval('#clock-size', (n, v) => {
+		n.value = v;
+		n.dispatchEvent(new Event('input', { bubbles: true }));
+	}, value);
+	const timeFontSize = () => page.$eval('#clock-time', (n) => parseFloat(getComputedStyle(n).fontSize));
+
+	await openSettings();
+	await page.click('#show-time');
+	const previewTimeHidden = await isHidden('#clock-time');
+	await saveSettings();
 	c = await cfg(page);
-	const clockHidden = await page.$eval('#clock', (n) => n.classList.contains('hidden'));
-	check('clock can be hidden in settings', c.hide_clock === true && clockHidden);
-	await toggleClock();
+	check('time can be hidden separately', previewTimeHidden && c.hide_time === true && c.hide_date === false
+		&& await isHidden('#clock-time') && !(await isHidden('#clock-date')));
+
+	await openSettings();
+	await page.click('#show-date');
+	await page.keyboard.press('Escape');
+	await sleep(200);
+	check('cancel restores date visibility', !(await isHidden('#clock-date')));
+
+	await openSettings();
+	await page.click('#show-time');
+	await page.click('#show-date');
+	const sizeBefore = await timeFontSize();
+	await setRange(150);
+	const sizeAfter = await timeFontSize();
+	const sizeLabel = await page.$eval('#clock-size-value', (n) => n.textContent);
+	await page.screenshot({ path: `${SHOTS}/5a-settings.png` });
+	await saveSettings();
 	c = await cfg(page);
-	check('clock can be shown again', c.hide_clock === false && !(await page.$eval('#clock', (n) => n.classList.contains('hidden'))));
+	check('date can be hidden, time shown', c.hide_date === true && c.hide_time === false && await isHidden('#clock-date'));
+	check('clock size slider scales the clock', Math.abs(sizeAfter / sizeBefore - 1.5) < 0.05 && sizeLabel === '150%'
+		&& c.clock_size === 150, `${sizeBefore} → ${sizeAfter}, ${sizeLabel}, ${c.clock_size}`);
+
+	await openSettings();
+	await page.click('#show-search');
+	await saveSettings();
+	c = await cfg(page);
+	await page.keyboard.press('/');
+	const searchFocused = await page.evaluate(() => document.activeElement && document.activeElement.id === 'search');
+	check('search can be hidden', c.hide_search === true && await isHidden('#search-box') && !searchFocused);
+
+	await openSettings();
+	await page.click('#show-search');
+	await page.click('#show-date');
+	await setRange(100);
+	await saveSettings();
+	c = await cfg(page);
+	check('header restored, default size saved as 0', !c.hide_search && !c.hide_time && !c.hide_date && c.clock_size === 0
+		&& !(await isHidden('#search-box')), JSON.stringify({ s: c.hide_search, t: c.hide_time, d: c.hide_date, z: c.clock_size }));
 
 	await page.click('#btn-edit');
 	await sleep(300);
@@ -343,6 +390,27 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 		`${c.groups[0].name} / ${conflictToast}`);
 	await other.close();
 
+	// Миграция конфига версии 1: hide_clock превращается в hide_time + hide_date
+	await page.evaluate(async () => {
+		const c = await (await fetch('/api/config')).json();
+		c.version = 1;
+		c.hide_clock = true;
+		c.hide_time = false;
+		c.hide_date = false;
+		await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) });
+	});
+	await page.reload({ waitUntil: 'networkidle0' });
+	await sleep(600);
+	c = await cfg(page);
+	check('legacy hide_clock migrated to v2', c.version === 2 && c.hide_time && c.hide_date && !('hide_clock' in c)
+		&& await isHidden('#clock'), JSON.stringify({ v: c.version, t: c.hide_time, d: c.hide_date, hc: c.hide_clock }));
+	await page.evaluate(async () => {
+		const c = await (await fetch('/api/config')).json();
+		c.hide_time = false;
+		c.hide_date = false;
+		await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) });
+	});
+
 	// Светлая тема (фон без картинки)
 	await page.evaluate(async () => {
 		const c = await (await fetch('/api/config')).json();
@@ -362,7 +430,8 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await page.screenshot({ path: `${SHOTS}/7-mobile.png`, fullPage: true });
 
 	const maxHits = Math.max(...Object.values(faviconHits));
-	check('favicon requests are cached by browser', maxHits <= 2, JSON.stringify(faviconHits));
+	check('favicon requests: at most one per page load', maxHits <= pageLoads,
+		`${JSON.stringify(faviconHits)} loads=${pageLoads}`);
 	check('no JS errors', errors.length === 0, errors.join(' | '));
 	console.log(results.join('\n'));
 	await browser.close();
