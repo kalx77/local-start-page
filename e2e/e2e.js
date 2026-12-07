@@ -33,7 +33,12 @@ const groupRects = (page) => page.evaluate(() => {
 	document.querySelectorAll('#groups > .group').forEach((n) => {
 		if (n.offsetParent === null) return;
 		const r = n.getBoundingClientRect();
-		out[n.dataset.gi] = { top: r.top - box.top, bottom: r.bottom - box.top, left: r.left - box.left, right: r.right - box.left };
+		out[n.dataset.gi] = {
+			top: r.top - box.top,
+			bottom: r.bottom - box.top,
+			left: r.left - box.left,
+			right: r.right - box.left,
+		};
 	});
 	return out;
 });
@@ -315,7 +320,8 @@ const near = (a, b, tol = 2) => Math.abs(a - b) <= tol;
 	await page.click('#form-group .btn-primary');
 	await sleep(400);
 	c = await cfg(page);
-	const tileTops = await page.$$eval('.group[data-gi="0"] .link-row', (rows) => rows.map((r) => Math.round(r.getBoundingClientRect().top)));
+	const tileTops = await page.$$eval('.group[data-gi="0"] .link-row',
+		(rows) => rows.map((r) => Math.round(r.getBoundingClientRect().top)));
 	check('group switched to tiles', c.groups[0].view === 'tiles' && !!(await page.$('.group--tiles .links--tiles')),
 		String(c.groups[0].view));
 	check('tiles laid out in a row', tileTops.length > 1 && tileTops.every((t) => t === tileTops[0]), tileTops.join(','));
@@ -413,7 +419,8 @@ const near = (a, b, tol = 2) => Math.abs(a - b) <= tol;
 	await saveSettings();
 	c = await cfg(page);
 	check('header restored, default size saved as 0', !c.hide_search && !c.hide_time && !c.hide_date && c.clock_size === 0
-		&& !(await isHidden('#search-box')), JSON.stringify({ s: c.hide_search, t: c.hide_time, d: c.hide_date, z: c.clock_size }));
+		&& !(await isHidden('#search-box')),
+		JSON.stringify({ s: c.hide_search, t: c.hide_time, d: c.hide_date, z: c.clock_size }));
 
 	await page.click('#btn-edit');
 	await sleep(300);
