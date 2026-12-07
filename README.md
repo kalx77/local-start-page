@@ -41,7 +41,9 @@ The `--install` command copies the binary to a user-level location and registers
 ./start-page --uninstall            # remove the service
 ```
 
-**Update behaviour:** if a previous installation is detected, `--install` stops the running service, replaces the binary, and restarts the service automatically. Config is never touched during an update.
+**Update behaviour:** if a previous installation is detected, `--install` stops the running service, replaces the binary, and restarts the service automatically. The installed config is never overwritten during an update.
+
+**Config import:** on the first install, if `./config.toml` exists in the current directory (and `--config` is not given), it is copied to the install location together with the `background.*` image. The port is stored in the installed config (`--port` updates it); the service reads it from there.
 
 ### macOS — launchd LaunchAgent
 
@@ -70,7 +72,7 @@ tail -f ~/Library/Logs/local-start-page/server.log
 
 ```bash
 # View logs
-journalctl --user -u local-start-page.service -f
+tail -f ~/.config/local-start-page/server.log
 
 # Enable autostart on headless servers (no graphical login)
 loginctl enable-linger $USER
