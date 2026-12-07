@@ -8,10 +8,8 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/kalx77/local-start-page/config"
@@ -21,11 +19,14 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const pidFile = "/tmp/local-start-page.pid"
-const logFile = "/tmp/local-start-page.log"
+// defaultPort — порт по умолчанию, если он не задан ни флагом, ни в конфиге.
+const defaultPort = 1221
+
+// defaultConfigPath — путь к конфигу по умолчанию при ручном запуске.
+const defaultConfigPath = "./config.toml"
 
 func main() {
-	configPath := flag.String("config", "./config.toml", "path to config file")
+	configPath := flag.String("config", defaultConfigPath, "path to config file")
 	port := flag.Int("port", 0, "port to listen on (overrides config, default 1221)")
 	listen := flag.String("listen", "127.0.0.1", "interface to listen on (use 0.0.0.0 to expose to the network)")
 	daemon := flag.Bool("daemon", false, "run server in background")
@@ -35,50 +36,48 @@ func main() {
 	uninstall := flag.Bool("uninstall", false, "remove system service")
 	flag.Parse()
 
-	if *stop {
+	if *port < 0 || *port > 65535 {
+		log.Fatalf("invalid port %d: must be 1..65535", *port)
+	}
+
+	switch {
+	case *stop:
 		stopDaemon()
 		return
-	}
-
-	if *status {
+	case *status:
 		showStatus()
 		return
-	}
-
-	if *uninstall {
+	case *uninstall:
 		uninstallService()
+		return
+	case *install:
+		installService(installOptions{
+			Port:       *port,
+			Listen:     *listen,
+			ConfigPath: *configPath,
+			ConfigSet:  flagWasSet("config"),
+		})
 		return
 	}
 
 	if err := config.EnsureExists(*configPath); err != nil {
 		log.Fatalf("failed to create default config: %v", err)
 	}
-
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		log.Fatalf("failed to load config: %v", err)
 	}
 
-	// Port priority: --port flag > config file > default 1221
-	effectivePort := cfg.Port
-	if effectivePort == 0 {
-		effectivePort = 1221
-	}
-	if *port != 0 {
-		effectivePort = *port
-		cfg.Port = effectivePort
+	effectivePort := resolvePort(*port, cfg.Port)
+	if *port != 0 && cfg.Port != *port {
+		cfg.Port = *port
 		if saveErr := config.Save(*configPath, cfg); saveErr != nil {
 			log.Printf("warning: could not save port to config: %v", saveErr)
 		}
 	}
 
-	if *install {
-		installService(effectivePort, *configPath)
-		return
-	}
-
 	if *daemon {
-		startDaemon(*configPath, effectivePort)
+		startDaemon(*configPath, effectivePort, *listen)
 		return
 	}
 
@@ -92,92 +91,30 @@ func main() {
 	log.Println("server stopped")
 }
 
-func startDaemon(configPath string, port int) {
-	exe, err := os.Executable()
-	if err != nil {
-		log.Fatalf("cannot find executable: %v", err)
+// resolvePort выбирает порт по приоритету: флаг, затем конфиг, затем значение по умолчанию.
+func resolvePort(flagPort, configPort int) int {
+	if flagPort != 0 {
+		return flagPort
 	}
-
-	// Build args without --daemon
-	args := []string{"--config", configPath, "--port", strconv.Itoa(port)}
-	for _, a := range os.Args[1:] {
-		if a == "--daemon" || a == "-daemon" {
-			continue
-		}
-		// Skip already-included flags
-		if strings.HasPrefix(a, "--config") || strings.HasPrefix(a, "--port") ||
-			strings.HasPrefix(a, "-config") || strings.HasPrefix(a, "-port") {
-			continue
-		}
-		args = append(args, a)
+	if configPort != 0 {
+		return configPort
 	}
-
-	lf, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err != nil {
-		log.Fatalf("cannot open log file: %v", err)
-	}
-
-	cmd := exec.Command(exe, args...)
-	cmd.Stdout = lf
-	cmd.Stderr = lf
-	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-
-	if err := cmd.Start(); err != nil {
-		log.Fatalf("failed to start daemon: %v", err)
-	}
-
-	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0644); err != nil {
-		log.Printf("warning: could not write pid file: %v", err)
-	}
-
-	fmt.Printf("local-start-page started (PID %d)\n", cmd.Process.Pid)
-	fmt.Printf("  URL:  http://localhost:%d\n", port)
-	fmt.Printf("  Log:  %s\n", logFile)
-	fmt.Printf("  Stop: %s --stop\n", exe)
+	return defaultPort
 }
 
-func stopDaemon() {
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		fmt.Println("no running daemon found (pid file missing)")
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		fmt.Printf("invalid pid file: %v\n", err)
-		return
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		fmt.Printf("process not found: %v\n", err)
-		return
-	}
-	if err := proc.Signal(syscall.SIGTERM); err != nil {
-		fmt.Printf("failed to stop daemon (PID %d): %v\n", pid, err)
-		return
-	}
-	os.Remove(pidFile)
-	fmt.Printf("stopped local-start-page (PID %d)\n", pid)
+// flagWasSet сообщает, что флаг был явно передан в командной строке.
+func flagWasSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
-func showStatus() {
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		fmt.Println("status: not running")
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		fmt.Println("status: not running (bad pid file)")
-		return
-	}
-	proc, err := os.FindProcess(pid)
-	if err != nil || proc.Signal(syscall.Signal(0)) != nil {
-		fmt.Printf("status: not running (stale PID %d)\n", pid)
-		os.Remove(pidFile)
-		return
-	}
-	fmt.Printf("status: running (PID %d)\n", pid)
-	fmt.Printf("  log: %s\n", logFile)
+// die печатает сообщение об ошибке и завершает процесс с кодом 1.
+func die(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "error: "+format+"\n", args...)
+	os.Exit(1)
 }
