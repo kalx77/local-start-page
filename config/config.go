@@ -14,9 +14,14 @@ const GridCols = 12
 // maxGridRow — верхняя граница номера строки сетки, защищает от мусорных координат.
 const maxGridRow = 1000
 
+// Version — текущая версия формата конфигурации; фронтенд ориентируется на неё при миграциях.
+const Version = 1
+
 // Config — корневая структура файла конфигурации.
 type Config struct {
+	Version    int     `toml:"version"    json:"version"`
 	Background string  `toml:"background" json:"background"`
+	SearchURL  string  `toml:"search_url" json:"search_url"`
 	Port       int     `toml:"port"       json:"port"`
 	Groups     []Group `toml:"group"      json:"groups"`
 }
@@ -40,7 +45,9 @@ type Link struct {
 	Icon string `toml:"icon" json:"icon"`
 }
 
-const defaultConfig = `background = "#0f0f1a"
+const defaultConfig = `version = 1
+background = "#0f0f1a"
+search_url = "https://www.google.com/search?q=%s"
 port = 1221
 
 [[group]]
@@ -111,6 +118,9 @@ func Save(path string, cfg *Config) error {
 
 // Validate проверяет, что значения конфигурации лежат в допустимых пределах.
 func (c *Config) Validate() error {
+	if c.Version < 0 || c.Version > Version {
+		return fmt.Errorf("unsupported config version %d (max %d)", c.Version, Version)
+	}
 	if c.Port < 0 || c.Port > 65535 {
 		return fmt.Errorf("port %d out of range 0..65535", c.Port)
 	}

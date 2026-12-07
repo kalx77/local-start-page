@@ -1,75 +1,101 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Start Page</title>
-  <link rel="stylesheet" href="/style.css">
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta name="color-scheme" content="dark light">
+	<title>Start Page</title>
+	<link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div id="app">
-    <div id="groups"></div>
-  </div>
+	<main id="app">
+		<div class="search">
+			<svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
+				<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+			</svg>
+			<input id="search" type="search" autocomplete="off" spellcheck="false" autofocus
+				placeholder="Search links or the web" aria-label="Search links or the web">
+			<span id="search-hint" class="search-hint" aria-live="polite"></span>
+			<kbd class="search-kbd" aria-hidden="true">/</kbd>
+		</div>
 
-  <div id="toolbar">
-    <button id="btn-add-group" class="hidden">+ Group</button>
-    <button id="btn-bg" class="hidden" title="Background color">BG</button>
-    <button id="btn-edit">Edit</button>
-  </div>
+		<div id="groups"></div>
 
-  <!-- Link modal -->
-  <div id="modal-link" class="modal hidden">
-    <div class="modal-box">
-      <h3 id="modal-link-title">Link</h3>
-      <label>Name<input id="link-name" type="text" placeholder="GitHub"></label>
-      <label>URL<input id="link-url" type="url" placeholder="https://..."></label>
-      <label>Icon<input id="link-icon" type="text" placeholder="emoji or leave empty"></label>
-      <div class="modal-actions">
-        <button id="modal-link-cancel" class="btn-secondary">Cancel</button>
-        <button id="modal-link-save" class="btn-primary">Save</button>
-      </div>
-    </div>
-  </div>
+		<div id="empty" class="empty hidden">
+			<p>No groups yet.</p>
+			<button id="empty-add" class="btn btn-primary" type="button">Add your first group</button>
+		</div>
+	</main>
 
-  <!-- Group rename modal -->
-  <div id="modal-group" class="modal hidden">
-    <div class="modal-box">
-      <h3>Edit Group</h3>
-      <label>Name<input id="group-name" type="text"></label>
-      <label>Background color
-        <div style="display:flex;gap:8px;align-items:center">
-          <input id="group-color-picker" type="color" value="#1a1a2e">
-          <input id="group-color-value" type="text" placeholder="#1a1a2e or leave empty">
-          <button id="group-color-clear" class="btn-icon" type="button">clear</button>
-        </div>
-      </label>
-      <div class="modal-actions">
-        <button id="modal-group-cancel" class="btn-secondary">Cancel</button>
-        <button id="modal-group-save" class="btn-primary">Save</button>
-      </div>
-    </div>
-  </div>
+	<div id="toolbar">
+		<button id="btn-add-group" class="btn edit-only" type="button">+ Group</button>
+		<button id="btn-settings" class="btn edit-only" type="button">Settings</button>
+		<button id="btn-edit" class="btn" type="button" aria-pressed="false">Edit</button>
+	</div>
 
-  <!-- Background modal -->
-  <div id="modal-bg" class="modal hidden">
-    <div class="modal-box">
-      <h3>Background</h3>
-      <label>Color / CSS value
-        <div style="display:flex;gap:8px;align-items:center">
-          <input id="bg-color-picker" type="color">
-          <input id="bg-value" type="text" placeholder="#0f0f1a or url(...)">
-        </div>
-      </label>
-      <label>Image
-        <input id="bg-file" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif">
-      </label>
-      <div class="modal-actions">
-        <button id="modal-bg-cancel" class="btn-secondary">Cancel</button>
-        <button id="modal-bg-save" class="btn-primary">Save</button>
-      </div>
-    </div>
-  </div>
+	<div id="toasts" aria-live="polite"></div>
 
-  <script src="/app.js"></script>
+	<dialog id="modal-link" aria-labelledby="modal-link-title">
+		<form id="form-link" class="modal-box" method="dialog" novalidate>
+			<h3 id="modal-link-title">Link</h3>
+			<label>Name
+				<input id="link-name" type="text" placeholder="Defaults to the site's host name">
+			</label>
+			<label>URL
+				<input id="link-url" type="text" inputmode="url" placeholder="https://github.com" required>
+			</label>
+			<label>Icon
+				<input id="link-icon" type="text" placeholder="Emoji, image URL, or empty for the site icon">
+			</label>
+			<div class="modal-actions">
+				<button class="btn" type="button" data-close>Cancel</button>
+				<button class="btn btn-primary" type="submit">Save</button>
+			</div>
+		</form>
+	</dialog>
+
+	<dialog id="modal-group" aria-labelledby="modal-group-title">
+		<form id="form-group" class="modal-box" method="dialog" novalidate>
+			<h3 id="modal-group-title">Edit group</h3>
+			<label>Name
+				<input id="group-name" type="text" required>
+			</label>
+			<label>Background color
+				<span class="input-row">
+					<input id="group-color-picker" type="color" value="#1a1a2e" aria-label="Pick color">
+					<input id="group-color-value" type="text" placeholder="Empty for the default">
+					<button id="group-color-clear" class="btn btn-small" type="button">Clear</button>
+				</span>
+			</label>
+			<div class="modal-actions">
+				<button class="btn" type="button" data-close>Cancel</button>
+				<button class="btn btn-primary" type="submit">Save</button>
+			</div>
+		</form>
+	</dialog>
+
+	<dialog id="modal-settings" aria-labelledby="modal-settings-title">
+		<form id="form-settings" class="modal-box" method="dialog" novalidate>
+			<h3 id="modal-settings-title">Settings</h3>
+			<label>Background color or CSS value
+				<span class="input-row">
+					<input id="bg-color-picker" type="color" aria-label="Pick color">
+					<input id="bg-value" type="text" placeholder="#0f0f1a, linear-gradient(…) or empty for theme">
+				</span>
+			</label>
+			<label>Background image
+				<input id="bg-file" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif">
+			</label>
+			<label>Web search URL (<code>%s</code> is replaced with the query)
+				<input id="search-url" type="text" inputmode="url" placeholder="https://www.google.com/search?q=%s">
+			</label>
+			<div class="modal-actions">
+				<button class="btn" type="button" data-close>Cancel</button>
+				<button class="btn btn-primary" type="submit">Save</button>
+			</div>
+		</form>
+	</dialog>
+
+	<script src="/app.js"></script>
 </body>
 </html>

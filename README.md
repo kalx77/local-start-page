@@ -1,13 +1,21 @@
 # local-start-page
 
-A lightweight personal start page that runs locally. Organize links into draggable, resizable groups with a custom background and per-group colors.
+A lightweight personal start page that runs locally. Organize links into draggable, resizable groups
+with a custom background and per-group colors, and jump to any link from the keyboard.
 
 ## Features
 
-- **Link groups** — draggable, horizontally and vertically resizable (multi-row), collapsible, with custom background color per group
-- **Links** — favicon auto-fetch, emoji or custom icon URL support, reorderable up/down within a group
-- **Background** — solid color, CSS value, or uploaded image
-- **Edit mode** — toggle with the Edit button; drag groups, resize them horizontally and vertically, collapse/expand, add/rename/delete/reorder links
+- **Search** — press `/` (or just start typing), filter links by name, URL or group; `↑`/`↓` to pick, `Enter` to open
+  (`Cmd/Ctrl+Enter` — new tab); with no match `Enter` searches the web
+- **Link groups** — draggable, horizontally and vertically resizable (multi-row), collapsible,
+  with custom background color per group
+- **Links** — site icons, emoji or custom icon URL; drag links to reorder them or move between groups
+- **Private favicons** — icons are fetched by the local server directly from the sites in your config and cached on disk
+  (`favicons/` next to the config); nothing is sent to third-party favicon services
+- **Background** — theme default (follows the system light/dark setting), solid color, any CSS value, or uploaded image;
+  groups get a frosted-glass look over images
+- **Undo** — deleting a group or link shows a toast with an Undo button
+- **Responsive** — on narrow screens groups stack in a simple column layout
 - **Service mode** — install as a system service (launchd / systemd / Task Scheduler); re-running `--install` updates the binary and restarts the service automatically
 
 ## Quick start
@@ -110,7 +118,9 @@ tail -f /tmp/local-start-page.log
 `config.toml` is created automatically on first run.
 
 ```toml
-background = "#0f0f1a"
+version = 1                                     # config format version (managed automatically)
+background = "#0f0f1a"                          # empty — theme default
+search_url = "https://www.google.com/search?q=%s" # web search for queries without matches
 port = 1221
 
 [[group]]
@@ -131,18 +141,21 @@ Click **Edit** in the bottom-right toolbar to enter edit mode. Available actions
 
 | Action | How |
 |--------|-----|
-| Move group | Drag the group header |
+| Move group | Drag the group header (a placeholder shows the target; red means occupied) |
 | Resize horizontally | Drag the right edge handle |
 | Resize vertically | Drag the bottom edge handle |
-| Collapse / expand | Click **▾/▸** or anywhere on the header |
-| Edit group (name, color) | Click **rename** in the group header |
-| Delete group | Click **del** in the group header |
-| Add link | Click **+ Link** inside a group |
-| Edit link | Click **edit** next to a link |
-| Reorder links | Click **▲** / **▼** next to a link |
-| Delete link | Click **del** next to a link |
+| Collapse / expand | Click the chevron or anywhere on the header |
+| Edit group (name, color) | Click the pencil icon in the group header |
+| Delete group | Click the trash icon in the group header (Undo in the toast) |
+| Add link | Click **Add link** inside a group |
+| Edit link | Click the pencil icon next to a link |
+| Reorder / move links | Drag a link within its group or into another group |
+| Delete link | Click the trash icon next to a link (Undo in the toast) |
 | Add group | Click **+ Group** in the toolbar |
-| Change background | Click **BG** in the toolbar |
+| Background, web search | Click **Settings** in the toolbar |
+| Leave edit mode | Click **Done** or press `Esc` |
+
+Moving and resizing groups is available on wide screens only.
 
 ## Building
 

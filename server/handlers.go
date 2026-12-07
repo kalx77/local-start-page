@@ -127,6 +127,9 @@ func registerHandlers(mux *http.ServeMux, configPath string, webFS fs.FS) {
 		writeJSON(w, map[string]string{"url": "/bg?v=" + strconv.FormatInt(time.Now().UnixNano(), 10)})
 	})
 
+	favicons := newFaviconService(filepath.Join(configDir, "favicons"), nil)
+	mux.HandleFunc("/api/favicon", favicons.handler(configPath))
+
 	mux.HandleFunc("/bg", func(w http.ResponseWriter, r *http.Request) {
 		for _, ext := range bgExts {
 			p := filepath.Join(configDir, bgBaseName+ext)

@@ -1,678 +1,959 @@
 'use strict';
 
-let state = { background: '#0f0f1a', groups: [] };
-
 const COLS = 12;
+const CONFIG_VERSION = 1;
+const DEFAULT_BG = '#0f0f1a';
+const DEFAULT_SEARCH_URL = 'https://www.google.com/search?q=%s';
+const DEFAULT_GROUP_W = 3;
+const DRAG_THRESHOLD = 4;
+const MIN_ROW_PX = 120;
+const MAX_ROWS = 1000;
 
-// ── Position helpers ────────────────────────────────────────────────────────
+const ICONS = {
+	chevron: '<path d="m6 9 6 6 6-6"/>',
+	edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+	trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/>',
+	plus: '<path d="M12 5v14M5 12h14"/>',
+	grip: '<circle cx="9" cy="6" r=".6"/><circle cx="15" cy="6" r=".6"/><circle cx="9" cy="12" r=".6"/>'
+		+ '<circle cx="15" cy="12" r=".6"/><circle cx="9" cy="18" r=".6"/><circle cx="15" cy="18" r=".6"/>',
+};
 
-function groupCells(g) {
-  const w = g.w || 1;
-  const h = g.h || 1;
-  const cells = [];
-  for (let dy = 0; dy < h; dy++)
-    for (let dx = 0; dx < w; dx++)
-      cells.push(`${g.x + dx},${g.y + dy}`);
-  return cells;
+let state = {
+	version: CONFIG_VERSION,
+	background: DEFAULT_BG,
+	search_url: DEFAULT_SEARCH_URL,
+	groups: [],
+};
+
+const $ = (id) => document.getElementById(id);
+const isEditing = () => document.body.classList.contains('editing');
+const isCompact = () => window.matchMedia('(max-width: 900px)').matches;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// ── DOM helpers ────────────────────────────────────────────────────────────
+
+function el(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text != null) node.textContent = text;
+	return node;
+}
+
+function svgIcon(name) {
+	const tmp = document.createElement('span');
+	tmp.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+	return tmp.firstChild;
+}
+
+function iconButton(icon, label, onClick, extraClass = '') {
+	const btn = el('button', `icon-btn ${extraClass}`.trim());
+	btn.type = 'button';
+	btn.title = label;
+	btn.setAttribute('aria-label', label);
+	btn.appendChild(svgIcon(icon));
+	btn.addEventListener('click', (e) => {
+		e.stopPropagation();
+		onClick();
+	});
+	return btn;
+}
+
+function groupEl(gi) {
+	return document.querySelector(`.group[data-gi="${gi}"]`);
+}
+
+// ── Toasts ─────────────────────────────────────────────────────────────────
+
+function toast(message, { error = false, action = null, timeout = 5000 } = {}) {
+	const node = el('div', error ? 'toast toast--error' : 'toast');
+	node.setAttribute('role', error ? 'alert' : 'status');
+	node.appendChild(el('span', '', message));
+	const dismiss = () => {
+		node.classList.add('toast--out');
+		setTimeout(() => node.remove(), 200);
+	};
+	if (action) {
+		const btn = el('button', 'toast-action', action.label);
+		btn.type = 'button';
+		btn.addEventListener('click', () => {
+			action.run();
+			dismiss();
+		});
+		node.appendChild(btn);
+	}
+	$('toasts').appendChild(node);
+	setTimeout(dismiss, timeout);
+}
+
+// ── API ────────────────────────────────────────────────────────────────────
+
+async function api(path, options = {}) {
+	const res = await fetch(path, options);
+	if (!res.ok) {
+		const text = (await res.text()).trim();
+		throw new Error(text || `${res.status} ${res.statusText}`);
+	}
+	return res;
+}
+
+let saveChain = Promise.resolve();
+
+/** Сохранения выстраиваются в очередь, чтобы более старое состояние не перезаписало новое. */
+function saveConfig() {
+	const body = JSON.stringify(state);
+	saveChain = saveChain
+		.then(() => api('/api/config', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body,
+		}))
+		.catch((err) => toast(`Could not save: ${err.message}`, { error: true, timeout: 8000 }));
+	return saveChain;
+}
+
+function commit() {
+	saveConfig();
+	render();
+}
+
+async function loadConfig() {
+	try {
+		const res = await api('/api/config');
+		state = await res.json();
+	} catch (err) {
+		toast(`Could not load config: ${err.message}`, { error: true, timeout: 15000 });
+		return;
+	}
+	state.groups ||= [];
+	state.groups.forEach((g) => {
+		g.links ||= [];
+		g.name ||= 'Group';
+	});
+	let changed = normalizeLayout();
+	if (state.version !== CONFIG_VERSION) {
+		state.version = CONFIG_VERSION;
+		changed = true;
+	}
+	if (!state.search_url) {
+		state.search_url = DEFAULT_SEARCH_URL;
+		changed = true;
+	}
+	applyBackground();
+	render();
+	if (changed) saveConfig();
+}
+
+// ── Layout ─────────────────────────────────────────────────────────────────
+
+function addCells(set, x, y, w, h) {
+	for (let dy = 0; dy < h; dy++)
+		for (let dx = 0; dx < w; dx++)
+			set.add(`${x + dx},${y + dy}`);
 }
 
 function occupiedCells(excludeIdx = -1) {
-  const cells = new Set();
-  state.groups.forEach((g, i) => {
-    if (i !== excludeIdx) groupCells(g).forEach(c => cells.add(c));
-  });
-  return cells;
+	const cells = new Set();
+	state.groups.forEach((g, i) => {
+		if (i !== excludeIdx) addCells(cells, g.x, g.y, g.w, g.h);
+	});
+	return cells;
 }
 
-function assignMissingPositions() {
-  const occupied = new Set();
-  state.groups.forEach((g, i) => {
-    if (!g.w) g.w = 1;
-    if (!g.h) g.h = 1;
-    const mine = groupCells(g);
-    const conflict = g.x == null || g.y == null || mine.some(c => occupied.has(c));
-    if (conflict) {
-      g.w = 1;
-      const pos = findFreeCell(i);
-      g.x = pos.x; g.y = pos.y;
-    }
-    groupCells(g).forEach(c => occupied.add(c));
-  });
+function fits(x, y, w, h, occupied) {
+	if (x < 0 || y < 0 || x + w > COLS || y + h > MAX_ROWS) return false;
+	for (let dy = 0; dy < h; dy++)
+		for (let dx = 0; dx < w; dx++)
+			if (occupied.has(`${x + dx},${y + dy}`)) return false;
+	return true;
 }
 
-function findFreeCell(excludeIdx = -1) {
-  const occupied = occupiedCells(excludeIdx);
-  for (let row = 0; row < 100; row++)
-    for (let col = 0; col < COLS; col++)
-      if (!occupied.has(`${col},${row}`)) return { x: col, y: row };
+function findFreeSlot(w, h, occupied = occupiedCells()) {
+	for (let y = 0; y < MAX_ROWS; y++)
+		for (let x = 0; x + w <= COLS; x++)
+			if (fits(x, y, w, h, occupied)) return { x, y };
+	return { x: 0, y: MAX_ROWS - h };
 }
 
-// ── Fetch helpers ──────────────────────────────────────────────────────────
-
-async function loadConfig() {
-  const res = await fetch('/api/config');
-  state = await res.json();
-  if (!state.groups) state.groups = [];
-
-  // Migrate from 6-col to 12-col: all x < 6 and some w <= 1
-  const needsMigration = state.groups.length > 0
-    && state.groups.every(g => g.x < 6)
-    && state.groups.some(g => (g.w || 1) <= 1);
-  if (needsMigration) {
-    state.groups.forEach(g => { g.x *= 2; g.w = Math.max((g.w || 1) * 2, 2); });
-  }
-
-  const before = JSON.stringify(state.groups.map(g => [g.x, g.y, g.w]));
-  assignMissingPositions();
-  const after = JSON.stringify(state.groups.map(g => [g.x, g.y, g.w]));
-  applyBackground();
-  render();
-  if (before !== after || needsMigration) saveConfig();
+/** Приводит размеры к допустимым и раздвигает пересекающиеся группы. Возвращает true, если что-то поменялось. */
+function normalizeLayout() {
+	const occupied = new Set();
+	let changed = false;
+	state.groups.forEach((g) => {
+		const w = clamp(Number.isInteger(g.w) && g.w > 0 ? g.w : DEFAULT_GROUP_W, 1, COLS);
+		const h = clamp(Number.isInteger(g.h) && g.h > 0 ? g.h : 1, 1, MAX_ROWS);
+		const x = Number.isInteger(g.x) ? g.x : -1;
+		const y = Number.isInteger(g.y) ? g.y : -1;
+		if (g.w !== w || g.h !== h) changed = true;
+		g.w = w;
+		g.h = h;
+		if (fits(x, y, w, h, occupied)) {
+			g.x = x;
+			g.y = y;
+		} else {
+			const slot = findFreeSlot(w, h, occupied);
+			g.x = slot.x;
+			g.y = slot.y;
+			changed = true;
+		}
+		addCells(occupied, g.x, g.y, g.w, g.h);
+	});
+	return changed;
 }
 
-async function saveConfig() {
-  await fetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state),
-  });
+function placeGroup(node, g, w = g.w, h = g.h, x = g.x, y = g.y) {
+	node.style.setProperty('--col', `${x + 1} / span ${w}`);
+	node.style.setProperty('--row', `${y + 1} / span ${h}`);
+	node.style.setProperty('--w', w);
+	node.style.order = y * COLS + x;
+}
+
+function gridMetrics() {
+	const grid = $('groups');
+	const rect = grid.getBoundingClientRect();
+	const cs = getComputedStyle(grid);
+	const colGap = parseFloat(cs.columnGap) || 0;
+	const rowGap = parseFloat(cs.rowGap) || 0;
+	const rows = cs.gridTemplateRows.split(' ').map(parseFloat).filter((n) => !Number.isNaN(n));
+	return { rect, rowGap, rows, colPitch: (rect.width + colGap) / COLS };
+}
+
+function rowFromY(m, y) {
+	let top = m.rect.top;
+	for (let i = 0; i < m.rows.length; i++) {
+		const bottom = top + m.rows[i];
+		if (y < bottom + m.rowGap / 2) return i;
+		top = bottom + m.rowGap;
+	}
+	return m.rows.length + Math.max(0, Math.floor((y - top) / (MIN_ROW_PX + m.rowGap)));
 }
 
 // ── Background ─────────────────────────────────────────────────────────────
 
-function applyBackground() {
-  const v = state.background || '#0f0f1a';
-  if (v.startsWith('url(')) {
-    document.body.style.background = '';
-    document.body.style.backgroundImage = v;
-    document.body.style.backgroundSize = 'cover';
-    document.body.style.backgroundPosition = 'center';
-    document.body.style.backgroundRepeat = 'no-repeat';
-  } else {
-    document.body.style.backgroundImage = '';
-    document.body.style.backgroundSize = '';
-    document.body.style.backgroundPosition = '';
-    document.body.style.backgroundRepeat = '';
-    document.body.style.background = v;
-  }
+function applyBackground(value = state.background) {
+	const v = (value || '').trim();
+	const s = document.body.style;
+	s.background = '';
+	const isImage = /^url\(/i.test(v);
+	if (isImage) {
+		s.backgroundImage = v;
+		s.backgroundSize = 'cover';
+		s.backgroundPosition = 'center';
+		s.backgroundAttachment = 'fixed';
+	} else if (v && v.toLowerCase() !== DEFAULT_BG) {
+		s.background = v;
+	}
+	document.body.classList.toggle('has-image', isImage || /gradient\(/i.test(v));
 }
 
-// ── Icon rendering ─────────────────────────────────────────────────────────
+// ── Icons ──────────────────────────────────────────────────────────────────
 
-function isEmoji(str) {
-  if (!str) return false;
-  const cp = str.codePointAt(0);
-  return cp > 0x2000;
+function hostOf(url) {
+	try {
+		const u = new URL(url);
+		return /^https?:$/.test(u.protocol) ? u.hostname : '';
+	} catch {
+		return '';
+	}
+}
+
+function hashHue(str) {
+	let h = 0;
+	for (const ch of str) h = (h * 31 + ch.codePointAt(0)) % 360;
+	return h;
+}
+
+function letterIcon(link) {
+	const seed = hostOf(link.url) || link.name || '?';
+	const letter = Array.from((link.name || seed).trim())[0] || '?';
+	const node = el('span', 'icon icon--letter', letter.toUpperCase());
+	node.style.background = `hsl(${hashHue(seed)} 45% 42%)`;
+	node.setAttribute('aria-hidden', 'true');
+	return node;
+}
+
+/** URL иконок, которые не загрузились: при перерисовке сразу показываем букву, без повторного запроса. */
+const brokenIcons = new Set();
+
+function imageIcon(src, link) {
+	if (brokenIcons.has(src)) return letterIcon(link);
+	const img = el('img', 'icon');
+	img.alt = '';
+	img.loading = 'lazy';
+	img.decoding = 'async';
+	img.referrerPolicy = 'no-referrer';
+	img.addEventListener('error', () => {
+		brokenIcons.add(src);
+		img.replaceWith(letterIcon(link));
+	}, { once: true });
+	img.src = src;
+	return img;
 }
 
 function iconElement(link) {
-  const icon = link.icon || '';
-  if (icon && isEmoji(icon)) {
-    const span = document.createElement('span');
-    span.className = 'icon';
-    span.textContent = icon;
-    return span;
-  }
-  const img = document.createElement('img');
-  img.className = 'icon';
-  if (icon && (icon.startsWith('http://') || icon.startsWith('https://'))) {
-    img.src = icon;
-  } else {
-    try {
-      const host = new URL(link.url).hostname;
-      img.src = `https://www.google.com/s2/favicons?domain=${host}&sz=32`;
-    } catch {
-      img.src = '';
-    }
-  }
-  img.alt = '';
-  img.onerror = () => { img.style.display = 'none'; };
-  return img;
+	const icon = (link.icon || '').trim();
+	if (/^https?:\/\//i.test(icon)) return imageIcon(icon, link);
+	if (icon) {
+		const glyph = el('span', 'icon', icon);
+		glyph.setAttribute('aria-hidden', 'true');
+		return glyph;
+	}
+	const host = hostOf(link.url);
+	if (host) return imageIcon(`/api/favicon?domain=${encodeURIComponent(host)}`, link);
+	return letterIcon(link);
+}
+
+// ── Colors ─────────────────────────────────────────────────────────────────
+
+function hexLuminance(color) {
+	const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((color || '').trim());
+	if (!m) return null;
+	let hex = m[1];
+	if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+	const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
 // ── Render ─────────────────────────────────────────────────────────────────
 
 function render() {
-  const container = document.getElementById('groups');
-  container.innerHTML = '';
-
-  state.groups.forEach((group, gi) => {
-    const el = document.createElement('div');
-    el.className = 'group' + (group.collapsed ? ' group--collapsed' : '');
-    el.dataset.gi = gi;
-    el.style.gridColumn = `${group.x + 1} / span ${group.w || 1}`;
-    el.style.gridRow = `${group.y + 1} / span ${group.h || 1}`;
-    if (group.color) el.style.background = group.color;
-
-    // Header
-    const header = document.createElement('div');
-    header.className = 'group-header';
-    header.addEventListener('mousedown', (e) => {
-      if (e.target.closest('.edit-btns') || e.target.closest('.btn-collapse')) return;
-      if (document.body.classList.contains('editing')) startDrag(gi, e);
-    });
-    header.addEventListener('click', (e) => {
-      if (e.target.closest('.edit-btns') || e.target.closest('.btn-collapse')) return;
-      toggleCollapse(gi);
-    });
-
-    const btnCollapse = document.createElement('button');
-    btnCollapse.className = 'btn-collapse';
-    btnCollapse.title = group.collapsed ? 'Expand' : 'Collapse';
-    btnCollapse.textContent = group.collapsed ? '▸' : '▾';
-    btnCollapse.addEventListener('click', (e) => { e.stopPropagation(); toggleCollapse(gi); });
-    header.appendChild(btnCollapse);
-
-    const title = document.createElement('span');
-    title.className = 'group-title';
-    title.textContent = group.name;
-    header.appendChild(title);
-
-    const editBtns = document.createElement('div');
-    editBtns.className = 'edit-btns';
-
-    const btnRename = document.createElement('button');
-    btnRename.className = 'btn-icon';
-    btnRename.textContent = 'rename';
-    btnRename.onclick = (e) => { e.stopPropagation(); openGroupModal(gi); };
-    editBtns.appendChild(btnRename);
-
-    const btnDelGroup = document.createElement('button');
-    btnDelGroup.className = 'btn-icon danger';
-    btnDelGroup.textContent = 'del';
-    btnDelGroup.onclick = (e) => { e.stopPropagation(); deleteGroup(gi); };
-    editBtns.appendChild(btnDelGroup);
-
-    header.appendChild(editBtns);
-    el.appendChild(header);
-
-    // Links
-    const links = document.createElement('div');
-    links.className = 'links';
-
-    (group.links || []).forEach((link, li) => {
-      const row = document.createElement('div');
-      row.className = 'link-row';
-
-      const a = document.createElement('a');
-      a.className = 'link-anchor';
-      a.href = link.url;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.appendChild(iconElement(link));
-      const nameSpan = document.createElement('span');
-      nameSpan.textContent = link.name;
-      a.appendChild(nameSpan);
-      row.appendChild(a);
-
-      const rowBtns = document.createElement('div');
-      rowBtns.className = 'edit-btns';
-
-      const btnUp = document.createElement('button');
-      btnUp.className = 'btn-icon';
-      btnUp.textContent = '▲';
-      btnUp.title = 'Move up';
-      btnUp.disabled = li === 0;
-      btnUp.onclick = () => moveLink(gi, li, -1);
-      rowBtns.appendChild(btnUp);
-
-      const btnDown = document.createElement('button');
-      btnDown.className = 'btn-icon';
-      btnDown.textContent = '▼';
-      btnDown.title = 'Move down';
-      btnDown.disabled = li === (group.links || []).length - 1;
-      btnDown.onclick = () => moveLink(gi, li, +1);
-      rowBtns.appendChild(btnDown);
-
-      const btnEdit = document.createElement('button');
-      btnEdit.className = 'btn-icon';
-      btnEdit.textContent = 'edit';
-      btnEdit.onclick = () => openLinkModal(gi, li);
-      rowBtns.appendChild(btnEdit);
-
-      const btnDel = document.createElement('button');
-      btnDel.className = 'btn-icon danger';
-      btnDel.textContent = 'del';
-      btnDel.onclick = () => deleteLink(gi, li);
-      rowBtns.appendChild(btnDel);
-
-      row.appendChild(rowBtns);
-      links.appendChild(row);
-    });
-
-    el.appendChild(links);
-
-    // Add link button
-    const btnAddLink = document.createElement('button');
-    btnAddLink.className = 'btn-icon btn-add-link';
-    btnAddLink.textContent = '+ Link';
-    btnAddLink.onclick = () => openLinkModal(gi, null);
-    el.appendChild(btnAddLink);
-
-    // Horizontal resize handle (right edge)
-    const resizeHandle = document.createElement('div');
-    resizeHandle.className = 'resize-handle';
-    resizeHandle.addEventListener('mousedown', (e) => {
-      e.stopPropagation();
-      if (document.body.classList.contains('editing')) startResize(gi, e);
-    });
-    el.appendChild(resizeHandle);
-
-    // Vertical resize handle (bottom edge)
-    const resizeHandleV = document.createElement('div');
-    resizeHandleV.className = 'resize-handle-v';
-    resizeHandleV.addEventListener('mousedown', (e) => {
-      e.stopPropagation();
-      if (document.body.classList.contains('editing')) startResizeV(gi, e);
-    });
-    el.appendChild(resizeHandleV);
-
-    container.appendChild(el);
-  });
-
+	const container = $('groups');
+	container.replaceChildren(...state.groups.map(renderGroup));
+	$('empty').classList.toggle('hidden', state.groups.length > 0);
+	applySearch();
 }
 
-// ── Drag logic ─────────────────────────────────────────────────────────────
+function renderGroup(group, gi) {
+	const node = el('section', 'group');
+	node.dataset.gi = gi;
+	node.setAttribute('aria-label', group.name);
+	node.classList.toggle('group--collapsed', !!group.collapsed);
+	placeGroup(node, group);
+	if (group.color) {
+		node.classList.add('group--custom');
+		node.style.setProperty('--group-bg', group.color);
+		const lum = hexLuminance(group.color);
+		if (lum !== null) node.style.setProperty('--text', lum > 0.55 ? '#1c1c28' : '#eeeef6');
+	}
 
-let drag = null;
+	const header = el('div', 'group-header');
+	const collapse = el('button', 'btn-collapse');
+	collapse.type = 'button';
+	collapse.setAttribute('aria-expanded', String(!group.collapsed));
+	collapse.setAttribute('aria-label', group.collapsed ? 'Expand group' : 'Collapse group');
+	collapse.appendChild(svgIcon('chevron'));
+	collapse.addEventListener('click', (e) => {
+		e.stopPropagation();
+		toggleCollapse(gi);
+	});
 
-function startDrag(gi, e) {
-  e.preventDefault();
-  const group = state.groups[gi];
-  const sourceEl = document.querySelector(`.group[data-gi="${gi}"]`);
-  const rect = sourceEl.getBoundingClientRect();
-  const offsetX = e.clientX - rect.left;
-  const offsetY = e.clientY - rect.top;
+	const tools = el('div', 'edit-btns edit-only');
+	tools.append(
+		iconButton('edit', 'Edit group', () => openGroupModal(gi)),
+		iconButton('trash', 'Delete group', () => deleteGroup(gi), 'danger'),
+	);
+	header.append(collapse, el('h2', 'group-title', group.name), el('span', 'group-count', group.links.length), tools);
+	header.addEventListener('click', (e) => {
+		if (suppressClick || e.target.closest('button')) return;
+		toggleCollapse(gi);
+	});
+	header.addEventListener('pointerdown', (e) => startMove(e, gi));
 
-  const ghost = sourceEl.cloneNode(true);
-  ghost.id = 'drag-ghost';
-  ghost.style.width = rect.width + 'px';
-  ghost.style.left = (e.clientX - offsetX) + 'px';
-  ghost.style.top = (e.clientY - offsetY) + 'px';
-  document.body.appendChild(ghost);
+	const list = el('ul', 'links');
+	list.dataset.gi = gi;
+	group.links.forEach((link, li) => list.appendChild(renderLink(link, gi, li)));
+	list.addEventListener('dragover', onLinkDragOver);
+	list.addEventListener('dragleave', onLinkDragLeave);
+	list.addEventListener('drop', onLinkDrop);
 
-  sourceEl.classList.add('dragging');
-  document.body.style.userSelect = 'none';
+	const add = el('button', 'btn-add-link edit-only');
+	add.type = 'button';
+	add.append(svgIcon('plus'), document.createTextNode('Add link'));
+	add.addEventListener('click', () => openLinkModal(gi, null));
 
-  drag = { gi, offsetX, offsetY, targetX: group.x, targetY: group.y };
+	const handleX = el('div', 'resize-handle resize-handle--x edit-only');
+	handleX.title = 'Drag to change width';
+	handleX.addEventListener('pointerdown', (e) => startResize(e, gi, 'x'));
+	const handleY = el('div', 'resize-handle resize-handle--y edit-only');
+	handleY.title = 'Drag to change height';
+	handleY.addEventListener('pointerdown', (e) => startResize(e, gi, 'y'));
+
+	node.append(header, list, add, handleX, handleY);
+	return node;
 }
 
-function getCellFromMouse(clientX, clientY) {
-  const gridEl = document.getElementById('groups');
-  const gridRect = gridEl.getBoundingClientRect();
-  const col = Math.max(0, Math.min(COLS - 1, Math.floor((clientX - gridRect.left) / (gridRect.width / COLS))));
+function renderLink(link, gi, li) {
+	const row = el('li', 'link-row');
+	row.dataset.gi = gi;
+	row.dataset.li = li;
+	row.draggable = isEditing();
 
-  // Build row map from group elements
-  const rows = {};
-  document.querySelectorAll('.group').forEach(el => {
-    const r = el.getBoundingClientRect();
-    const rowIdx = parseInt(el.style.gridRow) - 1;
-    if (!rows[rowIdx]) rows[rowIdx] = { top: r.top, bottom: r.bottom };
-    else {
-      rows[rowIdx].top = Math.min(rows[rowIdx].top, r.top);
-      rows[rowIdx].bottom = Math.max(rows[rowIdx].bottom, r.bottom);
-    }
-  });
+	const a = el('a', 'link-anchor');
+	a.href = link.url;
+	a.target = '_blank';
+	a.rel = 'noopener noreferrer';
+	a.title = link.url;
+	a.append(iconElement(link), el('span', 'link-name', link.name));
 
-  const sortedRows = Object.keys(rows).map(Number).sort((a, b) => a - b);
-  if (sortedRows.length === 0) return { x: col, y: 0 };
+	const grip = el('span', 'drag-grip edit-only');
+	grip.appendChild(svgIcon('grip'));
 
-  // Above all rows
-  if (clientY < rows[sortedRows[0]].top) return { x: col, y: sortedRows[0] };
-  // Below all rows
-  if (clientY >= rows[sortedRows[sortedRows.length - 1]].bottom) {
-    return { x: col, y: sortedRows[sortedRows.length - 1] + 1 };
-  }
-  // Within a row
-  for (const rowIdx of sortedRows) {
-    const r = rows[rowIdx];
-    if (clientY >= r.top && clientY < r.bottom) return { x: col, y: rowIdx };
-  }
-  // Between rows — pick closer one
-  for (let i = 0; i < sortedRows.length - 1; i++) {
-    const r1 = rows[sortedRows[i]];
-    const r2 = rows[sortedRows[i + 1]];
-    if (clientY >= r1.bottom && clientY < r2.top) {
-      const mid = (r1.bottom + r2.top) / 2;
-      return { x: col, y: clientY < mid ? sortedRows[i] : sortedRows[i + 1] };
-    }
-  }
-  return { x: col, y: sortedRows[0] };
+	const tools = el('div', 'edit-btns edit-only');
+	tools.append(
+		iconButton('edit', `Edit ${link.name}`, () => openLinkModal(gi, li)),
+		iconButton('trash', `Delete ${link.name}`, () => deleteLink(gi, li), 'danger'),
+	);
+
+	row.append(grip, a, tools);
+	row.addEventListener('dragstart', onLinkDragStart);
+	row.addEventListener('dragend', onLinkDragEnd);
+	return row;
 }
 
-document.addEventListener('mousemove', (e) => {
-  if (!drag) return;
-  const ghost = document.getElementById('drag-ghost');
-  if (!ghost) return;
-  ghost.style.left = (e.clientX - drag.offsetX) + 'px';
-  ghost.style.top = (e.clientY - drag.offsetY) + 'px';
+// ── Group move / resize (pointer events) ───────────────────────────────────
 
-  const cell = getCellFromMouse(e.clientX, e.clientY);
-  drag.targetX = cell.x;
-  drag.targetY = cell.y;
+let gesture = null;
+let suppressClick = false;
 
-  const occupied = occupiedCells(drag.gi);
-  const dragW = state.groups[drag.gi].w || 1;
-  const dragH = state.groups[drag.gi].h || 1;
-  let blocked = false;
-  outer: for (let dy = 0; dy < dragH; dy++)
-    for (let dx = 0; dx < dragW; dx++)
-      if (occupied.has(`${cell.x + dx},${cell.y + dy}`)) { blocked = true; break outer; }
-  ghost.classList.toggle('blocked', blocked);
-});
-
-document.addEventListener('mouseup', async (e) => {
-  if (!drag) return;
-  const ghost = document.getElementById('drag-ghost');
-  if (ghost) ghost.remove();
-
-  const sourceEl = document.querySelector(`.group[data-gi="${drag.gi}"]`);
-  if (sourceEl) sourceEl.classList.remove('dragging');
-  document.body.style.userSelect = '';
-
-  const group = state.groups[drag.gi];
-  const occupied = occupiedCells(drag.gi);
-  const dragW = group.w || 1;
-  const dragH = group.h || 1;
-  let blocked = false;
-  outer: for (let dy = 0; dy < dragH; dy++)
-    for (let dx = 0; dx < dragW; dx++)
-      if (occupied.has(`${drag.targetX + dx},${drag.targetY + dy}`)) { blocked = true; break outer; }
-  if (!blocked && (drag.targetX !== group.x || drag.targetY !== group.y)) {
-    group.x = drag.targetX;
-    group.y = drag.targetY;
-    await saveConfig();
-    render();
-  }
-
-  drag = null;
-});
-
-// ── Resize logic ───────────────────────────────────────────────────────────
-
-let resize = null;
-
-function startResize(gi, e) {
-  e.preventDefault();
-  document.body.style.userSelect = 'none';
-  const handle = e.currentTarget;
-  handle.classList.add('active');
-  resize = { gi, handle, newW: state.groups[gi].w || 1 };
+function startMove(e, gi) {
+	if (!isEditing() || isCompact() || e.button !== 0 || e.target.closest('button')) return;
+	const node = groupEl(gi);
+	const rect = node.getBoundingClientRect();
+	gesture = {
+		type: 'move',
+		gi,
+		node,
+		startX: e.clientX,
+		startY: e.clientY,
+		offsetX: e.clientX - rect.left,
+		offsetY: e.clientY - rect.top,
+		width: rect.width,
+		active: false,
+		target: null,
+	};
 }
 
-document.addEventListener('mousemove', (e) => {
-  if (!resize) return;
-  const group = state.groups[resize.gi];
-  const gridEl = document.getElementById('groups');
-  const gridRect = gridEl.getBoundingClientRect();
-  const colWidth = gridRect.width / COLS;
-  const targetCol = Math.floor((e.clientX - gridRect.left) / colWidth);
-  let newW = Math.max(1, targetCol - group.x + 1);
-
-  // Clamp to grid boundary
-  newW = Math.min(newW, COLS - group.x);
-
-  // Clamp to avoid overlapping other groups (accounts for H>1)
-  const occupiedH = occupiedCells(resize.gi);
-  for (let dy = 0; dy < (group.h || 1); dy++)
-    for (let dx = 1; dx < newW; dx++)
-      if (occupiedH.has(`${group.x + dx},${group.y + dy}`))
-        newW = Math.min(newW, dx);
-  newW = Math.max(1, newW);
-
-  resize.newW = newW;
-  const el = document.querySelector(`.group[data-gi="${resize.gi}"]`);
-  if (el) el.style.gridColumn = `${group.x + 1} / span ${newW}`;
-});
-
-document.addEventListener('mouseup', async () => {
-  if (!resize) return;
-  resize.handle.classList.remove('active');
-  document.body.style.userSelect = '';
-  const group = state.groups[resize.gi];
-  if (resize.newW !== (group.w || 1)) {
-    group.w = resize.newW;
-    await saveConfig();
-    render();
-  }
-  resize = null;
-});
-
-// ── Vertical resize logic ───────────────────────────────────────────────────
-
-let resizeV = null;
-
-function startResizeV(gi, e) {
-  e.preventDefault();
-  document.body.style.userSelect = 'none';
-  const handle = e.currentTarget;
-  handle.classList.add('active');
-  const el = document.querySelector(`.group[data-gi="${gi}"]`);
-  const currentH = state.groups[gi].h || 1;
-  // Estimate row height from the rendered element
-  const rowH = el.getBoundingClientRect().height / currentH;
-  resizeV = { gi, handle, startY: e.clientY, startH: currentH, rowH, newH: currentH };
+function startResize(e, gi, axis) {
+	if (!isEditing() || isCompact() || e.button !== 0) return;
+	e.preventDefault();
+	e.stopPropagation();
+	const g = state.groups[gi];
+	const node = groupEl(gi);
+	const handle = e.currentTarget;
+	handle.classList.add('active');
+	document.body.classList.add('gesture');
+	gesture = {
+		type: axis === 'x' ? 'resize-x' : 'resize-y',
+		gi,
+		node,
+		handle,
+		startY: e.clientY,
+		startH: g.h,
+		rowH: node.getBoundingClientRect().height / g.h,
+		w: g.w,
+		h: g.h,
+		active: true,
+	};
 }
 
-document.addEventListener('mousemove', (e) => {
-  if (!resizeV) return;
-  const group = state.groups[resizeV.gi];
-  const deltaY = e.clientY - resizeV.startY;
-  let newH = Math.max(1, Math.round(resizeV.startH + deltaY / resizeV.rowH));
+function activateMove() {
+	const g = gesture;
+	g.active = true;
+	g.ghost = g.node.cloneNode(true);
+	g.ghost.id = 'drag-ghost';
+	g.ghost.removeAttribute('data-gi');
+	g.ghost.style.width = `${g.width}px`;
+	document.body.appendChild(g.ghost);
+	g.placeholder = el('div', 'drop-placeholder');
+	$('groups').appendChild(g.placeholder);
+	g.node.classList.add('dragging');
+	document.body.classList.add('gesture');
+}
 
-  // Clamp to avoid overlapping other groups
-  const occupied = occupiedCells(resizeV.gi);
-  for (let dy = 0; dy < newH; dy++)
-    for (let dx = 0; dx < (group.w || 1); dx++)
-      if (occupied.has(`${group.x + dx},${group.y + dy}`))
-        newH = Math.min(newH, dy);
-  newH = Math.max(1, newH);
+function updateMove(e) {
+	const g = gesture;
+	if (!g.active) {
+		if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) < DRAG_THRESHOLD) return;
+		activateMove();
+	}
+	const left = e.clientX - g.offsetX;
+	const top = e.clientY - g.offsetY;
+	g.ghost.style.left = `${left}px`;
+	g.ghost.style.top = `${top}px`;
 
-  resizeV.newH = newH;
-  const el = document.querySelector(`.group[data-gi="${resizeV.gi}"]`);
-  if (el) el.style.gridRow = `${group.y + 1} / span ${newH}`;
+	const group = state.groups[g.gi];
+	const m = gridMetrics();
+	const x = clamp(Math.round((left - m.rect.left) / m.colPitch), 0, COLS - group.w);
+	const y = clamp(rowFromY(m, top + 16), 0, MAX_ROWS - group.h);
+	const blocked = !fits(x, y, group.w, group.h, occupiedCells(g.gi));
+	g.target = { x, y, blocked };
+	placeGroup(g.placeholder, group, group.w, group.h, x, y);
+	g.placeholder.classList.toggle('blocked', blocked);
+}
+
+function updateResizeX(e) {
+	const g = gesture;
+	const group = state.groups[g.gi];
+	const m = gridMetrics();
+	const col = Math.floor((e.clientX - m.rect.left) / m.colPitch);
+	let w = clamp(col - group.x + 1, 1, COLS - group.x);
+	const occupied = occupiedCells(g.gi);
+	while (w > 1 && !fits(group.x, group.y, w, group.h, occupied)) w--;
+	g.w = w;
+	placeGroup(g.node, group, w, group.h);
+}
+
+function updateResizeY(e) {
+	const g = gesture;
+	const group = state.groups[g.gi];
+	let h = Math.max(1, Math.round(g.startH + (e.clientY - g.startY) / g.rowH));
+	const occupied = occupiedCells(g.gi);
+	while (h > 1 && !fits(group.x, group.y, group.w, h, occupied)) h--;
+	g.h = h;
+	placeGroup(g.node, group, group.w, h);
+}
+
+function endGesture(apply) {
+	const g = gesture;
+	gesture = null;
+	document.body.classList.remove('gesture');
+	if (!g || !g.active) return;
+
+	suppressClick = true;
+	setTimeout(() => { suppressClick = false; }, 0);
+
+	g.ghost?.remove();
+	g.placeholder?.remove();
+	g.handle?.classList.remove('active');
+
+	const group = state.groups[g.gi];
+	let changed = false;
+	if (apply && g.type === 'move' && g.target && !g.target.blocked
+		&& (g.target.x !== group.x || g.target.y !== group.y)) {
+		group.x = g.target.x;
+		group.y = g.target.y;
+		changed = true;
+	}
+	if (apply && g.type === 'resize-x' && g.w !== group.w) {
+		group.w = g.w;
+		changed = true;
+	}
+	if (apply && g.type === 'resize-y' && g.h !== group.h) {
+		group.h = g.h;
+		changed = true;
+	}
+	if (changed) saveConfig();
+	render();
+}
+
+document.addEventListener('pointermove', (e) => {
+	if (!gesture) return;
+	if (gesture.type === 'move') updateMove(e);
+	else if (gesture.type === 'resize-x') updateResizeX(e);
+	else updateResizeY(e);
 });
+document.addEventListener('pointerup', () => endGesture(true));
+document.addEventListener('pointercancel', () => endGesture(false));
 
-document.addEventListener('mouseup', async () => {
-  if (!resizeV) return;
-  resizeV.handle.classList.remove('active');
-  document.body.style.userSelect = '';
-  const group = state.groups[resizeV.gi];
-  if (resizeV.newH !== (group.h || 1)) {
-    group.h = resizeV.newH;
-    await saveConfig();
-    render();
-  }
-  resizeV = null;
-});
+// ── Link drag and drop ─────────────────────────────────────────────────────
+
+let linkDrag = null;
+
+function onLinkDragStart(e) {
+	if (!isEditing()) return;
+	const row = e.currentTarget;
+	linkDrag = { gi: Number(row.dataset.gi), li: Number(row.dataset.li) };
+	e.dataTransfer.effectAllowed = 'move';
+	e.dataTransfer.setData('text/plain', state.groups[linkDrag.gi].links[linkDrag.li].url);
+	requestAnimationFrame(() => row.classList.add('link-row--dragging'));
+}
+
+function onLinkDragEnd(e) {
+	e.currentTarget.classList.remove('link-row--dragging');
+	clearDropMarkers();
+	linkDrag = null;
+}
+
+function clearDropMarkers() {
+	document.querySelectorAll('.drop-before').forEach((n) => n.classList.remove('drop-before'));
+	document.querySelectorAll('.drop-end').forEach((n) => n.classList.remove('drop-end'));
+}
+
+function dropIndex(list, clientY) {
+	const rows = [...list.querySelectorAll('.link-row')];
+	const idx = rows.findIndex((r) => {
+		const rect = r.getBoundingClientRect();
+		return clientY < rect.top + rect.height / 2;
+	});
+	return { rows, idx: idx === -1 ? rows.length : idx };
+}
+
+function onLinkDragOver(e) {
+	if (!linkDrag) return;
+	e.preventDefault();
+	e.dataTransfer.dropEffect = 'move';
+	const list = e.currentTarget;
+	const { rows, idx } = dropIndex(list, e.clientY);
+	clearDropMarkers();
+	if (idx < rows.length) rows[idx].classList.add('drop-before');
+	else list.classList.add('drop-end');
+}
+
+function onLinkDragLeave(e) {
+	if (!e.currentTarget.contains(e.relatedTarget)) clearDropMarkers();
+}
+
+function onLinkDrop(e) {
+	if (!linkDrag) return;
+	e.preventDefault();
+	const list = e.currentTarget;
+	const toGi = Number(list.dataset.gi);
+	let { idx } = dropIndex(list, e.clientY);
+	const { gi: fromGi, li: fromLi } = linkDrag;
+	clearDropMarkers();
+	linkDrag = null;
+	if (fromGi === toGi && (idx === fromLi || idx === fromLi + 1)) return;
+	const [link] = state.groups[fromGi].links.splice(fromLi, 1);
+	if (fromGi === toGi && idx > fromLi) idx--;
+	state.groups[toGi].links.splice(idx, 0, link);
+	commit();
+}
 
 // ── Edit mode ──────────────────────────────────────────────────────────────
 
-document.getElementById('btn-edit').addEventListener('click', () => {
-  document.body.classList.toggle('editing');
-  const editing = document.body.classList.contains('editing');
-  document.getElementById('btn-bg').classList.toggle('hidden', !editing);
-  document.getElementById('btn-add-group').classList.toggle('hidden', !editing);
+function setEditing(on) {
+	document.body.classList.toggle('editing', on);
+	const btn = $('btn-edit');
+	btn.textContent = on ? 'Done' : 'Edit';
+	btn.setAttribute('aria-pressed', String(on));
+	document.querySelectorAll('.link-row').forEach((r) => { r.draggable = on; });
+	if (on && $('search').value) {
+		$('search').value = '';
+		applySearch();
+	}
+}
+
+$('btn-edit').addEventListener('click', () => setEditing(!isEditing()));
+
+// ── Group & link actions ───────────────────────────────────────────────────
+
+function addGroup() {
+	const slot = findFreeSlot(DEFAULT_GROUP_W, 1);
+	state.groups.push({
+		name: 'New group', color: '', collapsed: false, links: [],
+		x: slot.x, y: slot.y, w: DEFAULT_GROUP_W, h: 1,
+	});
+	commit();
+	openGroupModal(state.groups.length - 1, true);
+}
+
+$('btn-add-group').addEventListener('click', addGroup);
+$('empty-add').addEventListener('click', () => {
+	setEditing(true);
+	addGroup();
 });
 
-// ── Delete helpers ─────────────────────────────────────────────────────────
-
-async function deleteGroup(gi) {
-  state.groups.splice(gi, 1);
-  await saveConfig();
-  render();
+function deleteGroup(gi) {
+	const [removed] = state.groups.splice(gi, 1);
+	commit();
+	toast(`Group “${removed.name}” deleted`, {
+		action: {
+			label: 'Undo',
+			run: () => {
+				state.groups.splice(Math.min(gi, state.groups.length), 0, removed);
+				normalizeLayout();
+				commit();
+			},
+		},
+	});
 }
 
-async function deleteLink(gi, li) {
-  state.groups[gi].links.splice(li, 1);
-  await saveConfig();
-  render();
+function deleteLink(gi, li) {
+	const group = state.groups[gi];
+	const [removed] = group.links.splice(li, 1);
+	commit();
+	toast(`Link “${removed.name}” deleted`, {
+		action: {
+			label: 'Undo',
+			run: () => {
+				if (!state.groups.includes(group)) return;
+				group.links.splice(Math.min(li, group.links.length), 0, removed);
+				commit();
+			},
+		},
+	});
 }
 
-async function moveLink(gi, li, dir) {
-  const links = state.groups[gi].links;
-  const target = li + dir;
-  if (target < 0 || target >= links.length) return;
-  [links[li], links[target]] = [links[target], links[li]];
-  await saveConfig();
-  render();
+function toggleCollapse(gi) {
+	state.groups[gi].collapsed = !state.groups[gi].collapsed;
+	commit();
 }
 
-// ── Collapse ────────────────────────────────────────────────────────────────
+// ── Dialogs ────────────────────────────────────────────────────────────────
 
-async function toggleCollapse(gi) {
-  state.groups[gi].collapsed = !state.groups[gi].collapsed;
-  await saveConfig();
-  render();
-}
-
-// ── Add group ──────────────────────────────────────────────────────────────
-
-document.getElementById('btn-add-group').addEventListener('click', () => {
-  const pos = findFreeCell();
-  state.groups.push({ name: 'New Group', links: [], x: pos.x, y: pos.y, w: 2 });
-  saveConfig().then(render);
+document.querySelectorAll('dialog').forEach((dialog) => {
+	dialog.querySelectorAll('[data-close]').forEach((btn) => {
+		btn.addEventListener('click', () => dialog.close('cancel'));
+	});
+	dialog.addEventListener('click', (e) => {
+		if (e.target === dialog) dialog.close('cancel');
+	});
 });
 
-// ── Link modal ─────────────────────────────────────────────────────────────
+function normalizeUrl(raw) {
+	let v = raw.trim();
+	if (!v) return null;
+	if (/^[\w.-]+:\d+(\/|$)/.test(v) || !/^[a-z][a-z0-9+.-]*:/i.test(v)) {
+		const local = /^(localhost|127\.|\[::1\])/i.test(v);
+		v = `${local ? 'http' : 'https'}://${v}`;
+	}
+	try {
+		const u = new URL(v);
+		if (['javascript:', 'data:', 'vbscript:', 'blob:'].includes(u.protocol)) return null;
+		return v;
+	} catch {
+		return null;
+	}
+}
 
-let linkModalCtx = null; // { gi, li }
+let linkCtx = null;
 
 function openLinkModal(gi, li) {
-  linkModalCtx = { gi, li };
-  const isNew = li === null;
-  document.getElementById('modal-link-title').textContent = isNew ? 'Add Link' : 'Edit Link';
-  if (!isNew) {
-    const link = state.groups[gi].links[li];
-    document.getElementById('link-name').value = link.name;
-    document.getElementById('link-url').value = link.url;
-    document.getElementById('link-icon').value = link.icon;
-  } else {
-    document.getElementById('link-name').value = '';
-    document.getElementById('link-url').value = '';
-    document.getElementById('link-icon').value = '';
-  }
-  document.getElementById('modal-link').classList.remove('hidden');
-  document.getElementById('link-name').focus();
+	linkCtx = { gi, li };
+	const link = li === null ? { name: '', url: '', icon: '' } : state.groups[gi].links[li];
+	$('modal-link-title').textContent = li === null ? 'Add link' : 'Edit link';
+	$('link-name').value = link.name;
+	$('link-url').value = link.url;
+	$('link-icon').value = link.icon || '';
+	$('link-url').setCustomValidity('');
+	$('modal-link').showModal();
+	(li === null ? $('link-url') : $('link-name')).focus();
 }
 
-document.getElementById('modal-link-cancel').addEventListener('click', () => {
-  document.getElementById('modal-link').classList.add('hidden');
+$('link-url').addEventListener('input', () => $('link-url').setCustomValidity(''));
+
+$('form-link').addEventListener('submit', (e) => {
+	e.preventDefault();
+	const urlInput = $('link-url');
+	const url = normalizeUrl(urlInput.value);
+	if (!url) {
+		urlInput.setCustomValidity('Enter a valid URL, e.g. https://example.com');
+		urlInput.reportValidity();
+		return;
+	}
+	const name = $('link-name').value.trim() || hostOf(url).replace(/^www\./, '') || url;
+	const link = { name, url, icon: $('link-icon').value.trim() };
+	const { gi, li } = linkCtx;
+	if (li === null) state.groups[gi].links.push(link);
+	else state.groups[gi].links[li] = link;
+	$('modal-link').close('saved');
+	commit();
 });
 
-document.getElementById('modal-link-save').addEventListener('click', async () => {
-  const name = document.getElementById('link-name').value.trim();
-  const url = document.getElementById('link-url').value.trim();
-  const icon = document.getElementById('link-icon').value.trim();
-  if (!name || !url) return;
+let groupCtx = null;
 
-  const { gi, li } = linkModalCtx;
-  const link = { name, url, icon };
-  if (li === null) {
-    if (!state.groups[gi].links) state.groups[gi].links = [];
-    state.groups[gi].links.push(link);
-  } else {
-    state.groups[gi].links[li] = link;
-  }
-
-  document.getElementById('modal-link').classList.add('hidden');
-  await saveConfig();
-  render();
-});
-
-// ── Group modal ────────────────────────────────────────────────────────────
-
-let groupModalCtx = null;
-
-function openGroupModal(gi) {
-  groupModalCtx = gi;
-  const group = state.groups[gi];
-  document.getElementById('group-name').value = group.name;
-  const color = group.color || '';
-  document.getElementById('group-color-value').value = color;
-  if (/^#[0-9a-fA-F]{6}$/.test(color)) {
-    document.getElementById('group-color-picker').value = color;
-  }
-  document.getElementById('modal-group').classList.remove('hidden');
-  document.getElementById('group-name').focus();
+function openGroupModal(gi, isNew = false) {
+	groupCtx = gi;
+	const group = state.groups[gi];
+	$('modal-group-title').textContent = isNew ? 'New group' : 'Edit group';
+	$('group-name').value = group.name;
+	const color = group.color || '';
+	$('group-color-value').value = color;
+	if (/^#[0-9a-f]{6}$/i.test(color)) $('group-color-picker').value = color;
+	$('modal-group').showModal();
+	$('group-name').select();
 }
 
-document.getElementById('modal-group-cancel').addEventListener('click', () => {
-  document.getElementById('modal-group').classList.add('hidden');
+$('group-color-picker').addEventListener('input', (e) => {
+	$('group-color-value').value = e.target.value;
+});
+$('group-color-clear').addEventListener('click', () => {
+	$('group-color-value').value = '';
 });
 
-document.getElementById('modal-group-save').addEventListener('click', async () => {
-  const name = document.getElementById('group-name').value.trim();
-  if (!name) return;
-  state.groups[groupModalCtx].name = name;
-  state.groups[groupModalCtx].color = document.getElementById('group-color-value').value.trim();
-  document.getElementById('modal-group').classList.add('hidden');
-  await saveConfig();
-  render();
+$('form-group').addEventListener('submit', (e) => {
+	e.preventDefault();
+	const name = $('group-name').value.trim();
+	if (!name) {
+		$('group-name').reportValidity();
+		return;
+	}
+	const group = state.groups[groupCtx];
+	group.name = name;
+	group.color = $('group-color-value').value.trim();
+	$('modal-group').close('saved');
+	commit();
 });
 
-document.getElementById('group-color-picker').addEventListener('input', (e) => {
-  document.getElementById('group-color-value').value = e.target.value;
+// ── Settings dialog ────────────────────────────────────────────────────────
+
+let pendingBg = null;
+
+function resetPendingBg() {
+	if (pendingBg) URL.revokeObjectURL(pendingBg.previewUrl);
+	pendingBg = null;
+	$('bg-file').value = '';
+}
+
+$('btn-settings').addEventListener('click', () => {
+	resetPendingBg();
+	const v = state.background || '';
+	$('bg-value').value = v;
+	$('bg-color-picker').value = /^#[0-9a-f]{6}$/i.test(v) ? v : DEFAULT_BG;
+	$('search-url').value = state.search_url || DEFAULT_SEARCH_URL;
+	$('search-url').setCustomValidity('');
+	$('modal-settings').returnValue = '';
+	$('modal-settings').showModal();
 });
 
-document.getElementById('group-color-clear').addEventListener('click', () => {
-  document.getElementById('group-color-value').value = '';
+$('bg-color-picker').addEventListener('input', (e) => {
+	resetPendingBg();
+	$('bg-value').value = e.target.value;
+	applyBackground(e.target.value);
 });
 
-// ── Background modal ───────────────────────────────────────────────────────
-
-document.getElementById('btn-bg').addEventListener('click', () => {
-  const v = state.background || '#0f0f1a';
-  document.getElementById('bg-value').value = v;
-  if (/^#[0-9a-fA-F]{6}$/.test(v)) {
-    document.getElementById('bg-color-picker').value = v;
-  }
-  document.getElementById('modal-bg').classList.remove('hidden');
+$('bg-value').addEventListener('input', (e) => {
+	resetPendingBg();
+	applyBackground(e.target.value);
 });
 
-document.getElementById('bg-color-picker').addEventListener('input', (e) => {
-  document.getElementById('bg-value').value = e.target.value;
+$('bg-file').addEventListener('change', (e) => {
+	const file = e.target.files[0];
+	if (!file) return;
+	if (pendingBg) URL.revokeObjectURL(pendingBg.previewUrl);
+	pendingBg = { file, previewUrl: URL.createObjectURL(file) };
+	$('bg-value').value = '';
+	applyBackground(`url("${pendingBg.previewUrl}")`);
 });
 
-document.getElementById('bg-file').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const fd = new FormData();
-  fd.append('image', file);
-  const res = await fetch('/api/upload/background', { method: 'POST', body: fd });
-  const { url } = await res.json();
-  document.getElementById('bg-value').value = `url(${url})`;
-  document.body.style.backgroundImage = `url(${url})`;
-  document.body.style.backgroundSize = 'cover';
-  document.body.style.backgroundPosition = 'center';
+$('search-url').addEventListener('input', () => $('search-url').setCustomValidity(''));
+
+$('modal-settings').addEventListener('close', () => {
+	if ($('modal-settings').returnValue !== 'saved') {
+		resetPendingBg();
+		applyBackground();
+	}
 });
 
-document.getElementById('modal-bg-cancel').addEventListener('click', () => {
-  document.getElementById('modal-bg').classList.add('hidden');
+$('form-settings').addEventListener('submit', async (e) => {
+	e.preventDefault();
+	const searchInput = $('search-url');
+	const searchUrl = searchInput.value.trim() || DEFAULT_SEARCH_URL;
+	if (!/^https?:\/\//i.test(searchUrl)) {
+		searchInput.setCustomValidity('Must start with http:// or https://');
+		searchInput.reportValidity();
+		return;
+	}
+	let background = $('bg-value').value.trim();
+	if (pendingBg) {
+		try {
+			const fd = new FormData();
+			fd.append('image', pendingBg.file);
+			const res = await api('/api/upload/background', { method: 'POST', body: fd });
+			const { url } = await res.json();
+			background = `url(${url})`;
+		} catch (err) {
+			toast(`Upload failed: ${err.message}`, { error: true, timeout: 8000 });
+			return;
+		}
+	}
+	state.background = background;
+	state.search_url = searchUrl;
+	$('modal-settings').returnValue = 'saved';
+	$('modal-settings').close('saved');
+	resetPendingBg();
+	applyBackground();
+	saveConfig();
 });
 
-document.getElementById('modal-bg-save').addEventListener('click', async () => {
-  const v = document.getElementById('bg-value').value.trim();
-  if (!v) return;
-  state.background = v;
-  document.getElementById('modal-bg').classList.add('hidden');
-  applyBackground();
-  await saveConfig();
+// ── Search ─────────────────────────────────────────────────────────────────
+
+let searchMatches = [];
+let searchActive = 0;
+
+function applySearch() {
+	const q = $('search').value.trim().toLowerCase();
+	document.body.classList.toggle('searching', q !== '');
+	searchMatches = [];
+	document.querySelectorAll('.group').forEach((node) => {
+		const group = state.groups[node.dataset.gi];
+		const groupHit = q !== '' && group.name.toLowerCase().includes(q);
+		let any = false;
+		node.querySelectorAll('.link-row').forEach((row) => {
+			const link = group.links[row.dataset.li];
+			const hit = !q || groupHit
+				|| link.name.toLowerCase().includes(q)
+				|| link.url.toLowerCase().includes(q);
+			row.classList.toggle('search-hidden', !hit);
+			row.classList.remove('search-active');
+			if (q && hit) {
+				searchMatches.push({ row, link });
+				any = true;
+			}
+		});
+		node.classList.toggle('search-hidden', q !== '' && !any);
+	});
+	searchActive = clamp(searchActive, 0, Math.max(0, searchMatches.length - 1));
+	const active = searchMatches[searchActive];
+	if (active) active.row.classList.add('search-active');
+	$('search-hint').textContent = !q ? '' : active ? `↵ ${active.link.name}` : '↵ search the web';
+}
+
+function openUrl(url, newTab) {
+	if (newTab) window.open(url, '_blank', 'noopener');
+	else window.location.href = url;
+}
+
+$('search').addEventListener('input', () => {
+	searchActive = 0;
+	applySearch();
 });
 
-// ── Modal keyboard shortcuts ───────────────────────────────────────────────
+$('search').addEventListener('keydown', (e) => {
+	const q = $('search').value.trim();
+	if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+		if (!searchMatches.length) return;
+		e.preventDefault();
+		const step = e.key === 'ArrowDown' ? 1 : -1;
+		searchActive = (searchActive + step + searchMatches.length) % searchMatches.length;
+		applySearch();
+		searchMatches[searchActive]?.row.scrollIntoView({ block: 'nearest' });
+	} else if (e.key === 'Enter' && q) {
+		e.preventDefault();
+		const newTab = e.metaKey || e.ctrlKey;
+		const match = searchMatches[searchActive];
+		if (match) {
+			openUrl(match.link.url, newTab);
+		} else {
+			const tpl = state.search_url || DEFAULT_SEARCH_URL;
+			const encoded = encodeURIComponent(q);
+			openUrl(tpl.includes('%s') ? tpl.replaceAll('%s', encoded) : tpl + encoded, newTab);
+		}
+	} else if (e.key === 'Escape') {
+		$('search').value = '';
+		applySearch();
+		$('search').blur();
+	}
+});
+
+// ── Global keyboard ────────────────────────────────────────────────────────
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
-  }
-  if (e.key === 'Enter') {
-    const active = document.querySelector('.modal:not(.hidden)');
-    if (!active) return;
-    if (active.id === 'modal-link') document.getElementById('modal-link-save').click();
-    if (active.id === 'modal-group') document.getElementById('modal-group-save').click();
-    if (active.id === 'modal-bg') document.getElementById('modal-bg-save').click();
-  }
+	if (document.querySelector('dialog[open]')) return;
+	if (e.key === 'Escape' && gesture) {
+		endGesture(false);
+		return;
+	}
+	const target = e.target;
+	const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+	if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+	if (e.key === 'Escape' && isEditing()) {
+		setEditing(false);
+	} else if (e.key === '/') {
+		e.preventDefault();
+		$('search').focus();
+	} else if (e.key.length === 1 && !isEditing() && target === document.body) {
+		$('search').focus();
+	}
 });
 
 // ── Init ───────────────────────────────────────────────────────────────────
