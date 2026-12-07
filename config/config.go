@@ -1,17 +1,27 @@
 package config
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/BurntSushi/toml"
 )
 
+// GridCols — количество колонок сетки, в которой фронтенд раскладывает группы.
+const GridCols = 12
+
+// maxGridRow — верхняя граница номера строки сетки, защищает от мусорных координат.
+const maxGridRow = 1000
+
+// Config — корневая структура файла конфигурации.
 type Config struct {
 	Background string  `toml:"background" json:"background"`
 	Port       int     `toml:"port"       json:"port"`
 	Groups     []Group `toml:"group"      json:"groups"`
 }
 
+// Group — группа ссылок и её положение в сетке.
 type Group struct {
 	Name      string `toml:"name"      json:"name"`
 	Color     string `toml:"color"     json:"color"`
@@ -23,6 +33,7 @@ type Group struct {
 	H         int    `toml:"h"         json:"h"`
 }
 
+// Link — одна ссылка внутри группы.
 type Link struct {
 	Name string `toml:"name" json:"name"`
 	URL  string `toml:"url"  json:"url"`
@@ -46,6 +57,7 @@ name = "Dev"
   icon = "📖"
 `
 
+// EnsureExists создаёт файл конфигурации со значениями по умолчанию, если его ещё нет.
 func EnsureExists(path string) error {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return os.WriteFile(path, []byte(defaultConfig), 0644)
@@ -53,6 +65,7 @@ func EnsureExists(path string) error {
 	return nil
 }
 
+// Load читает и разбирает файл конфигурации.
 func Load(path string) (*Config, error) {
 	var cfg Config
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
@@ -61,11 +74,56 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
+// Save атомарно записывает конфигурацию: сначала во временный файл в той же директории,
+// затем переименовывает его поверх целевого. При сбое старый файл остаётся нетронутым.
 func Save(path string, cfg *Config) error {
-	f, err := os.Create(path)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(cfg)
+	tmpName := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}
+	if err := toml.NewEncoder(tmp).Encode(cfg); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// Validate проверяет, что значения конфигурации лежат в допустимых пределах.
+func (c *Config) Validate() error {
+	if c.Port < 0 || c.Port > 65535 {
+		return fmt.Errorf("port %d out of range 0..65535", c.Port)
+	}
+	for i, g := range c.Groups {
+		if g.X < 0 || g.Y < 0 || g.W < 0 || g.H < 0 {
+			return fmt.Errorf("group %d (%q): negative position or size", i, g.Name)
+		}
+		if g.X+max(g.W, 1) > GridCols {
+			return fmt.Errorf("group %d (%q): x+w exceeds %d columns", i, g.Name, GridCols)
+		}
+		if g.Y+max(g.H, 1) > maxGridRow {
+			return fmt.Errorf("group %d (%q): y+h exceeds %d rows", i, g.Name, maxGridRow)
+		}
+	}
+	return nil
 }
