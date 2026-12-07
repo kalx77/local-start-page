@@ -9,6 +9,11 @@
 </head>
 <body>
 	<main id="app">
+		<header id="clock" class="clock hidden" aria-live="off">
+			<time id="clock-time" class="clock-time"></time>
+			<div id="clock-date" class="clock-date"></div>
+		</header>
+
 		<div class="search">
 			<svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
 				<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
@@ -67,6 +72,13 @@
 					<button id="group-color-clear" class="btn btn-small" type="button">Clear</button>
 				</span>
 			</label>
+			<div class="field">
+				<span id="group-view-label" class="field-label">View</span>
+				<div class="segmented" role="radiogroup" aria-labelledby="group-view-label">
+					<label><input type="radio" name="group-view" value="list" checked> List</label>
+					<label><input type="radio" name="group-view" value="tiles"> Tiles</label>
+				</div>
+			</div>
 			<div class="modal-actions">
 				<button class="btn" type="button" data-close>Cancel</button>
 				<button class="btn btn-primary" type="submit">Save</button>
@@ -88,6 +100,9 @@
 			</label>
 			<label>Web search URL (<code>%s</code> is replaced with the query)
 				<input id="search-url" type="text" inputmode="url" placeholder="https://www.google.com/search?q=%s">
+			</label>
+			<label class="checkbox">
+				<input id="show-clock" type="checkbox" checked> Show clock and date
 			</label>
 			<div class="modal-actions">
 				<button class="btn" type="button" data-close>Cancel</button>

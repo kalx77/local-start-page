@@ -180,6 +180,7 @@ async function loadConfig() {
 		changed = true;
 	}
 	applyBackground();
+	applyClock();
 	render();
 	if (changed) saveConfig();
 }
@@ -286,6 +287,37 @@ function applyBackground(value = state.background) {
 	document.body.classList.toggle('has-image', isImage || /gradient\(/i.test(v));
 }
 
+// ── Clock ──────────────────────────────────────────────────────────────────
+
+const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+let clockTimer = null;
+
+function updateClock() {
+	const now = new Date();
+	const date = dateFormat.format(now);
+	$('clock-time').textContent = timeFormat.format(now);
+	$('clock-time').dateTime = now.toISOString();
+	$('clock-date').textContent = date.charAt(0).toLocaleUpperCase() + date.slice(1);
+}
+
+/** Показывает или прячет часы; обновление выравнивается по началу каждой минуты. */
+function applyClock(show = !state.hide_clock) {
+	$('clock').classList.toggle('hidden', !show);
+	clearTimeout(clockTimer);
+	if (!show) return;
+	updateClock();
+	const tick = () => {
+		updateClock();
+		clockTimer = setTimeout(tick, 60000 - (Date.now() % 60000) + 50);
+	};
+	clockTimer = setTimeout(tick, 60000 - (Date.now() % 60000) + 50);
+}
+
+document.addEventListener('visibilitychange', () => {
+	if (!document.hidden && !state.hide_clock) updateClock();
+});
+
 // ── Icons ──────────────────────────────────────────────────────────────────
 
 function hostOf(url) {
@@ -379,6 +411,7 @@ function renderGroup(group, gi) {
 	node.dataset.gi = gi;
 	node.setAttribute('aria-label', group.name);
 	node.classList.toggle('group--collapsed', !!group.collapsed);
+	node.classList.toggle('group--tiles', group.view === 'tiles');
 	placeGroup(node, group);
 	if (group.color) {
 		node.classList.add('group--custom');
@@ -415,7 +448,7 @@ function renderGroup(group, gi) {
 		header.title = 'Alt+arrows: move · Alt+Shift+arrows: resize · Enter: edit · Delete: remove';
 	}
 
-	const list = el('ul', 'links');
+	const list = el('ul', group.view === 'tiles' ? 'links links--tiles' : 'links');
 	list.dataset.gi = gi;
 	group.links.forEach((link, li) => list.appendChild(renderLink(link, gi, li)));
 	list.addEventListener('dragover', onLinkDragOver);
@@ -445,7 +478,7 @@ function renderLink(link, gi, li) {
 	row.draggable = isEditing();
 	if (isEditing()) {
 		row.tabIndex = 0;
-		row.title = 'Drag or Alt+↑/↓ to move · Enter: edit · Delete: remove';
+		row.title = 'Drag or Alt+arrows to move · Enter: edit · Delete: remove';
 	}
 	row.addEventListener('keydown', (e) => onLinkKey(e, gi, li));
 
@@ -454,7 +487,7 @@ function renderLink(link, gi, li) {
 	a.href = link.url;
 	a.target = '_blank';
 	a.rel = 'noopener noreferrer';
-	a.title = link.url;
+	a.title = `${link.name}\n${link.url}`;
 	a.append(iconElement(link), el('span', 'link-name', link.name));
 
 	const grip = el('span', 'drag-grip edit-only');
@@ -641,11 +674,14 @@ function clearDropMarkers() {
 	document.querySelectorAll('.drop-end').forEach((n) => n.classList.remove('drop-end'));
 }
 
-function dropIndex(list, clientY) {
+/** Индекс вставки по позиции курсора: для списка — по вертикали, для плиток — построчно слева направо. */
+function dropIndex(list, clientX, clientY) {
 	const rows = [...list.querySelectorAll('.link-row')];
+	const tiles = list.classList.contains('links--tiles');
 	const idx = rows.findIndex((r) => {
 		const rect = r.getBoundingClientRect();
-		return clientY < rect.top + rect.height / 2;
+		if (!tiles) return clientY < rect.top + rect.height / 2;
+		return clientY < rect.top || (clientY < rect.bottom && clientX < rect.left + rect.width / 2);
 	});
 	return { rows, idx: idx === -1 ? rows.length : idx };
 }
@@ -655,7 +691,7 @@ function onLinkDragOver(e) {
 	e.preventDefault();
 	e.dataTransfer.dropEffect = 'move';
 	const list = e.currentTarget;
-	const { rows, idx } = dropIndex(list, e.clientY);
+	const { rows, idx } = dropIndex(list, e.clientX, e.clientY);
 	clearDropMarkers();
 	if (idx < rows.length) rows[idx].classList.add('drop-before');
 	else list.classList.add('drop-end');
@@ -670,7 +706,7 @@ function onLinkDrop(e) {
 	e.preventDefault();
 	const list = e.currentTarget;
 	const toGi = Number(list.dataset.gi);
-	let { idx } = dropIndex(list, e.clientY);
+	let { idx } = dropIndex(list, e.clientX, e.clientY);
 	const { gi: fromGi, li: fromLi } = linkDrag;
 	clearDropMarkers();
 	linkDrag = null;
@@ -712,9 +748,9 @@ function moveLinkBy(gi, li, dir) {
 
 function onLinkKey(e, gi, li) {
 	if (!isEditing() || e.target !== e.currentTarget) return;
-	if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+	if (e.altKey && ARROWS[e.key]) {
 		e.preventDefault();
-		moveLinkBy(gi, li, e.key === 'ArrowUp' ? -1 : 1);
+		moveLinkBy(gi, li, e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1);
 	} else if (e.key === 'Enter') {
 		e.preventDefault();
 		openLinkModal(gi, li);
@@ -886,6 +922,8 @@ function openGroupModal(gi, isNew = false) {
 	const color = group.color || '';
 	$('group-color-value').value = color;
 	if (/^#[0-9a-f]{6}$/i.test(color)) $('group-color-picker').value = color;
+	const view = group.view === 'tiles' ? 'tiles' : 'list';
+	document.querySelector(`input[name="group-view"][value="${view}"]`).checked = true;
 	$('modal-group').showModal();
 	$('group-name').select();
 }
@@ -907,6 +945,7 @@ $('form-group').addEventListener('submit', (e) => {
 	const group = state.groups[groupCtx];
 	group.name = name;
 	group.color = $('group-color-value').value.trim();
+	group.view = document.querySelector('input[name="group-view"]:checked').value === 'tiles' ? 'tiles' : '';
 	$('modal-group').close('saved');
 	commit();
 });
@@ -928,6 +967,7 @@ $('btn-settings').addEventListener('click', () => {
 	$('bg-color-picker').value = /^#[0-9a-f]{6}$/i.test(v) ? v : DEFAULT_BG;
 	$('search-url').value = state.search_url || DEFAULT_SEARCH_URL;
 	$('search-url').setCustomValidity('');
+	$('show-clock').checked = !state.hide_clock;
 	$('modal-settings').returnValue = '';
 	$('modal-settings').showModal();
 });
@@ -953,11 +993,13 @@ $('bg-file').addEventListener('change', (e) => {
 });
 
 $('search-url').addEventListener('input', () => $('search-url').setCustomValidity(''));
+$('show-clock').addEventListener('change', (e) => applyClock(e.target.checked));
 
 $('modal-settings').addEventListener('close', () => {
 	if ($('modal-settings').returnValue !== 'saved') {
 		resetPendingBg();
 		applyBackground();
+		applyClock();
 	}
 });
 
@@ -985,10 +1027,12 @@ $('form-settings').addEventListener('submit', async (e) => {
 	}
 	state.background = background;
 	state.search_url = searchUrl;
+	state.hide_clock = !$('show-clock').checked;
 	$('modal-settings').returnValue = 'saved';
 	$('modal-settings').close('saved');
 	resetPendingBg();
 	applyBackground();
+	applyClock();
 	saveConfig();
 });
 

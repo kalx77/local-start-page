@@ -7,9 +7,11 @@ with a custom background and per-group colors, and jump to any link from the key
 
 - **Search** — press `/` (or just start typing), filter links by name, URL or group; `↑`/`↓` to pick, `Enter` to open
   (`Cmd/Ctrl+Enter` — new tab); with no match `Enter` searches the web
+- **Clock** — current time and date in your browser's locale above the search (can be turned off in Settings)
 - **Link groups** — draggable, horizontally and vertically resizable (multi-row), collapsible,
   with custom background color per group
-- **Links** — site icons, emoji or custom icon URL; drag links to reorder them or move between groups
+- **Links** — site icons, emoji or custom icon URL; drag links to reorder them or move between groups;
+  each group can show links as a list or as tiles with large icons
 - **Private favicons** — icons are fetched by the local server directly from the sites in your config and cached on disk
   (`favicons/` next to the config); nothing is sent to third-party favicon services
 - **Background** — theme default (follows the system light/dark setting), solid color, any CSS value, or uploaded image;
@@ -123,12 +125,14 @@ tail -f /tmp/local-start-page.log
 version = 1                                     # config format version (managed automatically)
 background = "url(/background-default.png)"     # built-in image; "#0f0f1a" or empty — theme color
 search_url = "https://www.google.com/search?q=%s" # web search for queries without matches
+hide_clock = false                              # hide the clock and date
 port = 1221
 
 [[group]]
 name = "Dev"
 color = ""          # optional CSS color, e.g. "#1a2a1a"
 collapsed = false   # collapse group to header-only
+view = ""           # "" / "list" — list, "tiles" — icon tiles
 h = 1               # row span (vertical size)
 
   [[group.link]]
@@ -147,7 +151,7 @@ Click **Edit** in the bottom-right toolbar to enter edit mode. Available actions
 | Resize horizontally | Drag the right edge handle |
 | Resize vertically | Drag the bottom edge handle |
 | Collapse / expand | Click the chevron or anywhere on the header |
-| Edit group (name, color) | Click the pencil icon in the group header |
+| Edit group (name, color, list/tiles view) | Click the pencil icon in the group header |
 | Delete group | Click the trash icon in the group header (Undo in the toast) |
 | Add link | Click **Add link** inside a group |
 | Edit link | Click the pencil icon next to a link |
@@ -162,7 +166,7 @@ Keyboard (edit mode, `Tab` to a group header or a link):
 | Keys | On a link | On a group header |
 |------|-----------|-------------------|
 | `Alt+↑` / `Alt+↓` | Move up/down (into the neighbouring group at the edge) | Move the group |
-| `Alt+←` / `Alt+→` | — | Move the group |
+| `Alt+←` / `Alt+→` | Same as up/down (handy for tiles) | Move the group |
 | `Alt+Shift+arrows` | — | Resize the group |
 | `Enter` | Edit link | Edit group |
 | `Delete` / `Backspace` | Delete link | Delete group |

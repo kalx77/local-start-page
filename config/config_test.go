@@ -202,6 +202,9 @@ func TestValidate(t *testing.T) {
 		{"x out of grid", config.Config{Groups: []config.Group{{X: 12}}}, true},
 		{"negative y", config.Config{Groups: []config.Group{{Y: -1}}}, true},
 		{"too many rows", config.Config{Groups: []config.Group{{Y: 5000}}}, true},
+		{"tiles view", config.Config{Groups: []config.Group{{View: config.ViewTiles}}}, false},
+		{"list view", config.Config{Groups: []config.Group{{View: config.ViewList}}}, false},
+		{"unknown view", config.Config{Groups: []config.Group{{View: "cards"}}}, true},
 	}
 	for _, tc := range cases {
 		err := tc.cfg.Validate()
