@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +27,7 @@ const logFile = "/tmp/local-start-page.log"
 func main() {
 	configPath := flag.String("config", "./config.toml", "path to config file")
 	port := flag.Int("port", 0, "port to listen on (overrides config, default 1221)")
+	listen := flag.String("listen", "127.0.0.1", "interface to listen on (use 0.0.0.0 to expose to the network)")
 	daemon := flag.Bool("daemon", false, "run server in background")
 	stop := flag.Bool("stop", false, "stop background server")
 	status := flag.Bool("status", false, "show background server status")
@@ -78,11 +82,14 @@ func main() {
 		return
 	}
 
-	addr := fmt.Sprintf(":%d", effectivePort)
-	log.Printf("starting local-start-page on http://localhost%s", addr)
-	if err := server.Start(addr, *configPath, webFS); err != nil {
+	addr := net.JoinHostPort(*listen, strconv.Itoa(effectivePort))
+	log.Printf("starting local-start-page on http://%s", addr)
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	if err := server.Start(ctx, addr, *configPath, webFS); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
+	log.Println("server stopped")
 }
 
 func startDaemon(configPath string, port int) {

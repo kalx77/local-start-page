@@ -123,6 +123,7 @@ func TestPostConfig_InvalidJSON(t *testing.T) {
 	mux := newTestMux(t, cfgPath)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader([]byte("not json {")))
+	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 

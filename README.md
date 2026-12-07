@@ -24,6 +24,7 @@ go build -o start-page .
 |------|---------|-------------|
 | `--config` | `./config.toml` | Path to config file |
 | `--port` | `1221` | Port (overrides config; value is saved to config) |
+| `--listen` | `127.0.0.1` | Interface to listen on. Use `0.0.0.0` to expose the page to your network (no auth!) |
 | `--daemon` | — | Run server in the background (PID → `/tmp/local-start-page.pid`) |
 | `--stop` | — | Stop background daemon |
 | `--status` | — | Show daemon status |

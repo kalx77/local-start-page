@@ -186,3 +186,53 @@ func TestSaveAndLoad_ReorderedLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate(t *testing.T) {
+	cases := []struct {
+		name    string
+		cfg     config.Config
+		wantErr bool
+	}{
+		{"empty", config.Config{}, false},
+		{"full width", config.Config{Groups: []config.Group{{X: 0, W: 12}}}, false},
+		{"zero width at last column", config.Config{Groups: []config.Group{{X: 11, W: 0}}}, false},
+		{"port too big", config.Config{Port: 70000}, true},
+		{"negative port", config.Config{Port: -1}, true},
+		{"overflow columns", config.Config{Groups: []config.Group{{X: 10, W: 3}}}, true},
+		{"x out of grid", config.Config{Groups: []config.Group{{X: 12}}}, true},
+		{"negative y", config.Config{Groups: []config.Group{{Y: -1}}}, true},
+		{"too many rows", config.Config{Groups: []config.Group{{Y: 5000}}}, true},
+	}
+	for _, tc := range cases {
+		err := tc.cfg.Validate()
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: err=%v, wantErr=%v", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestSave_NoTempFilesLeft(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := config.Save(path, &config.Config{Background: "#123456"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("unexpected files in dir: %v", names)
+	}
+}
+
+func TestSave_MissingDirFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "no-such-dir", "config.toml")
+	if err := config.Save(path, &config.Config{}); err == nil {
+		t.Error("expected error for missing directory")
+	}
+}
