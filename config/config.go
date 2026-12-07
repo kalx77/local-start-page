@@ -22,15 +22,23 @@ type Config struct {
 	Version    int     `toml:"version"    json:"version"`
 	Background string  `toml:"background" json:"background"`
 	SearchURL  string  `toml:"search_url" json:"search_url"`
+	HideClock  bool    `toml:"hide_clock" json:"hide_clock"`
 	Port       int     `toml:"port"       json:"port"`
 	Groups     []Group `toml:"group"      json:"groups"`
 }
+
+// Виды отображения группы: список (по умолчанию) или плитки с крупными иконками.
+const (
+	ViewList  = "list"
+	ViewTiles = "tiles"
+)
 
 // Group — группа ссылок и её положение в сетке.
 type Group struct {
 	Name      string `toml:"name"      json:"name"`
 	Color     string `toml:"color"     json:"color"`
 	Collapsed bool   `toml:"collapsed" json:"collapsed"`
+	View      string `toml:"view"      json:"view"`
 	Links     []Link `toml:"link"      json:"links"`
 	X         int    `toml:"x"         json:"x"`
 	Y         int    `toml:"y"         json:"y"`
@@ -139,6 +147,9 @@ func (c *Config) Validate() error {
 		}
 		if g.X+max(g.W, 1) > GridCols {
 			return fmt.Errorf("group %d (%q): x+w exceeds %d columns", i, g.Name, GridCols)
+		}
+		if g.View != "" && g.View != ViewList && g.View != ViewTiles {
+			return fmt.Errorf("group %d (%q): unknown view %q", i, g.Name, g.View)
 		}
 		if g.Y+max(g.H, 1) > maxGridRow {
 			return fmt.Errorf("group %d (%q): y+h exceeds %d rows", i, g.Name, maxGridRow)

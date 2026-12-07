@@ -59,6 +59,15 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 		JSON.stringify({ x: orphan.x, y: orphan.y, w: orphan.w }));
 	check('version and search_url saved', c.version === 1 && c.search_url.includes('%s'));
 
+	// Часы
+	const clock = await page.evaluate(() => ({
+		hidden: document.getElementById('clock').classList.contains('hidden'),
+		time: document.getElementById('clock-time').textContent,
+		date: document.getElementById('clock-date').textContent,
+	}));
+	check('clock shows time and date', !clock.hidden && /^\d{1,2}[:.]\d{2}/.test(clock.time) && clock.date.length > 5,
+		`${clock.time} / ${clock.date}`);
+
 	// Фавиконки через локальный прокси, без google.com
 	const iconSrcs = await page.$$eval('img.icon', (imgs) => imgs.map((i) => i.src));
 	check('no google favicon requests', iconSrcs.every((s) => !s.includes('google.com')), iconSrcs.join(' '));
@@ -227,6 +236,27 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await page.keyboard.press('Escape');
 	await sleep(100);
 
+	// Вид плитками
+	await page.click('.group[data-gi="0"] .group-header .icon-btn');
+	await page.waitForSelector('#modal-group[open]');
+	await page.click('#modal-group .segmented label:nth-child(2)');
+	await page.click('#form-group .btn-primary');
+	await sleep(400);
+	c = await cfg(page);
+	const tileTops = await page.$$eval('.group[data-gi="0"] .link-row', (rows) => rows.map((r) => Math.round(r.getBoundingClientRect().top)));
+	check('group switched to tiles', c.groups[0].view === 'tiles' && !!(await page.$('.group--tiles .links--tiles')),
+		String(c.groups[0].view));
+	check('tiles laid out in a row', tileTops.length > 1 && tileTops.every((t) => t === tileTops[0]), tileTops.join(','));
+	const tileFirst = c.groups[0].links[0].name;
+	await page.focus('.link-row[data-gi="0"][data-li="0"]');
+	await page.keyboard.down('Alt');
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.up('Alt');
+	await sleep(400);
+	c = await cfg(page);
+	check('Alt+→ moves tile', c.groups[0].links[1].name === tileFirst, c.groups[0].links.map((l) => l.name).join(','));
+	await page.screenshot({ path: `${SHOTS}/4b-tiles-edit.png` });
+
 	// Настройки: предпросмотр и откат
 	await page.click('#btn-settings');
 	await page.waitForSelector('#modal-settings[open]');
@@ -251,6 +281,22 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	check('bg saved as cache-busted url', /^url\(\/bg\?v=\d+\)$/.test(c.background), c.background);
 	const hasImage = await page.evaluate(() => document.body.classList.contains('has-image'));
 	check('glass mode enabled', hasImage);
+
+	// Часы выключаются и включаются в настройках
+	const toggleClock = async () => {
+		await page.click('#btn-settings');
+		await page.waitForSelector('#modal-settings[open]');
+		await page.click('#show-clock');
+		await page.click('#form-settings .btn-primary');
+		await sleep(400);
+	};
+	await toggleClock();
+	c = await cfg(page);
+	const clockHidden = await page.$eval('#clock', (n) => n.classList.contains('hidden'));
+	check('clock can be hidden in settings', c.hide_clock === true && clockHidden);
+	await toggleClock();
+	c = await cfg(page);
+	check('clock can be shown again', c.hide_clock === false && !(await page.$eval('#clock', (n) => n.classList.contains('hidden'))));
 
 	await page.click('#btn-edit');
 	await sleep(300);

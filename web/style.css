@@ -70,6 +70,32 @@ svg {
 .hidden { display: none !important; }
 body:not(.editing) .edit-only { display: none !important; }
 
+/* ── Clock ──────────────────────────────────────────────────────────────── */
+
+.clock {
+	text-align: center;
+	margin: 0 0 28px;
+	user-select: none;
+}
+
+.clock-time {
+	display: block;
+	font-size: clamp(3rem, 8vw, 5.5rem);
+	font-weight: 200;
+	line-height: 1;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+
+.clock-date {
+	margin-top: 10px;
+	font-size: 1rem;
+	color: var(--muted);
+}
+
+body.has-image .clock { color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45); }
+body.has-image .clock-date { color: rgba(255, 255, 255, 0.85); }
+
 /* ── Search ─────────────────────────────────────────────────────────────── */
 
 .search {
@@ -322,10 +348,77 @@ body.editing .link-row { cursor: grab; }
 .drag-grip { color: var(--muted); display: inline-flex; }
 
 body:not(.editing) .links:empty::before {
+	grid-column: 1 / -1;
 	content: "No links yet — press Edit to add some";
 	padding: 4px 8px;
 	font-size: 0.82rem;
 	color: var(--muted);
+}
+
+/* ── Tiles view ─────────────────────────────────────────────────────────── */
+
+.links--tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+	gap: 4px;
+}
+
+.links--tiles .link-row { flex-direction: column; }
+.links--tiles .drag-grip { display: none !important; }
+
+.links--tiles .link-anchor {
+	flex-direction: column;
+	gap: 7px;
+	width: 100%;
+	padding: 12px 4px 9px;
+	text-align: center;
+	font-size: 0.78rem;
+}
+
+.links--tiles .icon {
+	width: 34px;
+	height: 34px;
+	font-size: 27px;
+	border-radius: 9px;
+}
+
+.links--tiles .icon--letter { font-size: 1rem; }
+
+.links--tiles .link-name {
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 1.25;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+}
+
+.links--tiles .edit-btns {
+	position: absolute;
+	z-index: 1;
+	top: -6px;
+	right: -6px;
+	padding: 1px;
+	border-radius: 7px;
+	background: var(--surface);
+	box-shadow: var(--shadow);
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+
+.links--tiles .link-row:hover .edit-btns,
+.links--tiles .link-row:focus .edit-btns,
+.links--tiles .link-row:focus-within .edit-btns { opacity: 1; }
+.links--tiles .icon-btn { width: 22px; height: 22px; }
+
+.links--tiles .link-row.drop-before::before {
+	top: 8px;
+	bottom: 8px;
+	left: -3px;
+	right: auto;
+	width: 2px;
+	height: auto;
 }
 
 /* ── Edit controls ──────────────────────────────────────────────────────── */
@@ -510,6 +603,39 @@ dialog::backdrop {
 .modal-box code { font-size: 0.78rem; }
 
 .input-row { display: flex; gap: 8px; align-items: center; }
+
+.modal-box label.checkbox {
+	flex-direction: row;
+	align-items: center;
+	gap: 8px;
+	font-size: 0.88rem;
+	color: var(--text);
+	cursor: pointer;
+}
+
+.segmented {
+	position: relative;
+	display: inline-flex;
+	align-self: flex-start;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	overflow: hidden;
+}
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 0.8rem; color: var(--muted); }
+
+.modal-box .segmented label {
+	flex-direction: row;
+	padding: 6px 14px;
+	font-size: 0.85rem;
+	color: var(--text);
+	cursor: pointer;
+}
+
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
+.modal-box .segmented label:has(input:checked) { background: var(--accent); color: #fff; }
+.modal-box .segmented label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .modal-box input[type="text"] {
 	width: 100%;
