@@ -9,7 +9,8 @@ with a custom background and per-group colors, and jump to any link from the key
   (`Cmd/Ctrl+Enter` — new tab); with no match `Enter` searches the web
 - **Clock** — current time and date in your browser's locale above the search; in Settings the time, the date and
   the search bar can each be turned off, and the clock can be scaled from 50% to 200%
-- **Link groups** — draggable, horizontally and vertically resizable (multi-row), collapsible,
+- **Link groups** — masonry layout on a 12-column grid: a group sits right under the groups above it in its columns
+  and moves down automatically when they grow; draggable, resizable in width, collapsible,
   with custom background color per group
 - **Links** — site icons, emoji or custom icon URL; drag links to reorder them or move between groups;
   each group can show links as a list or as tiles with large icons
@@ -137,7 +138,9 @@ name = "Dev"
 color = ""          # optional CSS color, e.g. "#1a2a1a"
 collapsed = false   # collapse group to header-only
 view = ""           # "" / "list" — list, "tiles" — icon tiles
-h = 1               # row span (vertical size)
+x = 0               # first column (0..11)
+w = 3               # width in columns
+y = 0               # stacking order: groups are laid out by y, then x (managed automatically)
 
   [[group.link]]
   name = "GitHub"
@@ -151,9 +154,8 @@ Click **Edit** in the bottom-right toolbar to enter edit mode. Available actions
 
 | Action | How |
 |--------|-----|
-| Move group | Drag the group header (a placeholder shows the target; red means occupied) |
+| Move group | Drag the group header to any column; drop it above, between or below other groups |
 | Resize horizontally | Drag the right edge handle |
-| Resize vertically | Drag the bottom edge handle |
 | Collapse / expand | Click the chevron or anywhere on the header |
 | Edit group (name, color, list/tiles view) | Click the pencil icon in the group header |
 | Delete group | Click the trash icon in the group header (Undo in the toast) |
@@ -169,9 +171,9 @@ Keyboard (edit mode, `Tab` to a group header or a link):
 
 | Keys | On a link | On a group header |
 |------|-----------|-------------------|
-| `Alt+↑` / `Alt+↓` | Move up/down (into the neighbouring group at the edge) | Move the group |
-| `Alt+←` / `Alt+→` | Same as up/down (handy for tiles) | Move the group |
-| `Alt+Shift+arrows` | — | Resize the group |
+| `Alt+↑` / `Alt+↓` | Move up/down (into the neighbouring group at the edge) | Move above/below the neighbouring group |
+| `Alt+←` / `Alt+→` | Same as up/down (handy for tiles) | Move one column left/right |
+| `Alt+Shift+←` / `Alt+Shift+→` | — | Make narrower/wider |
 | `Enter` | Edit link | Edit group |
 | `Delete` / `Backspace` | Delete link | Delete group |
 

@@ -26,6 +26,31 @@ function check(name, ok, extra = '') {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config')).json());
 
+/** Прямоугольники видимых групп относительно контейнера, по индексу группы. */
+const groupRects = (page) => page.evaluate(() => {
+	const box = document.getElementById('groups').getBoundingClientRect();
+	const out = {};
+	document.querySelectorAll('#groups > .group').forEach((n) => {
+		if (n.offsetParent === null) return;
+		const r = n.getBoundingClientRect();
+		out[n.dataset.gi] = { top: r.top - box.top, bottom: r.bottom - box.top, left: r.left - box.left, right: r.right - box.left };
+	});
+	return out;
+});
+
+function overlaps(rects) {
+	const list = Object.entries(rects);
+	for (let i = 0; i < list.length; i++)
+		for (let j = i + 1; j < list.length; j++) {
+			const [a, b] = [list[i][1], list[j][1]];
+			if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)
+				return `${list[i][0]}×${list[j][0]}`;
+		}
+	return '';
+}
+
+const near = (a, b, tol = 2) => Math.abs(a - b) <= tol;
+
 (async () => {
 	const browser = await puppeteer.launch({
 		executablePath: CHROME,
@@ -54,11 +79,12 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await page.goto(BASE, { waitUntil: 'networkidle0' });
 	await sleep(1500);
 
-	// Раскладка: группа без координат должна встать в свободный слот, а не на (0,0)
+	// Раскладка «столбиками»: группа без координат встаёт прямо под группой своей колонки с отступом 16px
 	let c = await cfg(page);
-	const orphan = c.groups[2];
-	check('orphan group placed without overlap', orphan.x === 6 && orphan.y === 0 && orphan.w === 3,
-		JSON.stringify({ x: orphan.x, y: orphan.y, w: orphan.w }));
+	let rects = await groupRects(page);
+	check('orphan group stacks right under the group above', c.groups[2].w === 3 && c.groups[2].x === 0
+		&& near(rects[2].top, rects[0].bottom + 16) && !overlaps(rects),
+		JSON.stringify({ orphanTop: rects[2].top, devBottom: rects[0].bottom, overlap: overlaps(rects) }));
 	check('version and search_url saved', c.version === 2 && c.search_url.includes('%s'));
 
 	// Часы
@@ -84,6 +110,9 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	const visibleRows = await page.$$eval('.link-row:not(.search-hidden)', (r) => r.map((x) => x.innerText.trim()));
 	const hint = await page.$eval('#search-hint', (n) => n.textContent);
 	check('search filters links', visibleRows.length === 1 && visibleRows[0].includes('Hacker'), visibleRows.join('|'));
+	rects = await groupRects(page);
+	check('search compacts visible groups to the top', Object.keys(rects).length === 1 && near(Object.values(rects)[0].top, 0),
+		JSON.stringify(rects));
 	check('search hint shows match', hint.includes('Hacker News'), hint);
 	await page.screenshot({ path: `${SHOTS}/2-search.png` });
 	await page.keyboard.press('Escape');
@@ -116,7 +145,7 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await page.mouse.move(sb.x + 40, sb.y + 10);
 	await page.mouse.down();
 	await page.mouse.move(sb.x + 60, sb.y + 20, { steps: 3 });
-	const placeholder = await page.$('.drop-placeholder');
+	const placeholder = await page.$('#groups > .group.dragging');
 	check('drop placeholder appears while dragging', !!placeholder);
 	const targetX = grid.x + (grid.width / 12) * 9 + 40;
 	await page.mouse.move(targetX, sb.y + 10, { steps: 10 });
@@ -124,21 +153,43 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await page.mouse.up();
 	await sleep(400);
 	c = await cfg(page);
-	check('group moved to column 9', c.groups[0].x === 9 && c.groups[0].y === 0, JSON.stringify(c.groups[0].x));
+	rects = await groupRects(page);
+	check('group moved to column 9', c.groups[0].x === 9 && near(rects[0].top, 0), JSON.stringify(c.groups[0].x));
 	check('drag did not toggle collapse', c.groups[0].collapsed === false);
+	check('group below moves up when the one above leaves', near(rects[2].top, 0), String(rects[2].top));
 
-	// Перенос на занятое место отклоняется
-	const g0 = await (await page.$('.group[data-gi="0"] .group-header')).boundingBox();
-	const g1 = await (await page.$('.group[data-gi="1"]')).boundingBox();
-	await page.mouse.move(g0.x + 40, g0.y + 10);
+	// Перенос под другую группу: встаёт ровно под ней с отступом
+	const newsHeader = await (await page.$('.group[data-gi="1"] .group-header')).boundingBox();
+	const devBox = await (await page.$('.group[data-gi="0"]')).boundingBox();
+	await page.mouse.move(newsHeader.x + 30, newsHeader.y + 10);
 	await page.mouse.down();
-	await page.mouse.move(g1.x + 30, g1.y + 10, { steps: 10 });
-	const blocked = await page.$('.drop-placeholder.blocked');
-	check('placeholder turns red over occupied cell', !!blocked);
+	await page.mouse.move(newsHeader.x + 50, newsHeader.y + 20, { steps: 3 });
+	await page.mouse.move(devBox.x + 30, devBox.y + devBox.height + 40, { steps: 12 });
+	await page.screenshot({ path: `${SHOTS}/3a-stacking.png` });
 	await page.mouse.up();
-	await sleep(300);
+	await sleep(400);
 	c = await cfg(page);
-	check('blocked drop keeps position', c.groups[0].x === 9);
+	rects = await groupRects(page);
+	check('dropped group stacks under another with 16px gap', c.groups[1].x === 9 && near(rects[1].top, rects[0].bottom + 16)
+		&& !overlaps(rects), JSON.stringify({ x: c.groups[1].x, top: rects[1].top, above: rects[0].bottom }));
+
+	// Ссылка в верхней группе сдвигает нижнюю
+	const newsTopBefore = rects[1].top;
+	await page.evaluate(() => {
+		state.groups[0].links.push({ name: 'Extra', url: 'https://example.org', icon: '' });
+		commit();
+	});
+	await sleep(400);
+	rects = await groupRects(page);
+	const newsTopGrown = rects[1].top;
+	await page.evaluate(() => {
+		state.groups[0].links.pop();
+		commit();
+	});
+	await sleep(400);
+	rects = await groupRects(page);
+	check('growing upper group pushes the lower one down and back', newsTopGrown > newsTopBefore + 20
+		&& near(rects[1].top, newsTopBefore), `${newsTopBefore} → ${newsTopGrown} → ${rects[1].top}`);
 
 	// Изменение ширины
 	const handle = await (await page.$('.group[data-gi="1"] .resize-handle--x')).boundingBox();
@@ -213,7 +264,9 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	await sleep(400);
 	c = await cfg(page);
 	const tools = c.groups.at(-1);
-	check('new group added with name', tools.name === 'Tools' && tools.w === 3, JSON.stringify(tools));
+	rects = await groupRects(page);
+	check('new group added with name', tools.name === 'Tools' && tools.w === 3 && !overlaps(rects),
+		JSON.stringify({ x: tools.x, y: tools.y, overlap: overlaps(rects) }));
 
 	// Клавиатура: перестановка ссылки Alt+↓ и фокус остаётся на ней
 	c = await cfg(page);
@@ -231,15 +284,21 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	check('Alt+↓ moves link and keeps focus', c.groups[0].links[1].name === firstName && focused === '0:1',
 		`${c.groups[0].links.map((l) => l.name).join(',')} focus=${focused}`);
 
-	// Клавиатура: перемещение группы Alt+↓
-	const yBefore = c.groups[1].y;
-	await page.focus('.group[data-gi="1"] .group-header');
+	// Клавиатура: Alt+↓ ставит группу под соседа по колонке
+	await page.focus('.group[data-gi="0"] .group-header');
 	await page.keyboard.down('Alt');
 	await page.keyboard.press('ArrowDown');
 	await page.keyboard.up('Alt');
 	await sleep(400);
-	c = await cfg(page);
-	check('Alt+↓ on group header moves group down', c.groups[1].y === yBefore + 1, `${yBefore} → ${c.groups[1].y}`);
+	rects = await groupRects(page);
+	check('Alt+↓ on group header moves it below its neighbour', near(rects[0].top, rects[1].bottom + 16) && near(rects[1].top, 0),
+		JSON.stringify({ dev: rects[0].top, news: rects[1].top }));
+	await page.keyboard.down('Alt');
+	await page.keyboard.press('ArrowUp');
+	await page.keyboard.up('Alt');
+	await sleep(400);
+	rects = await groupRects(page);
+	check('Alt+↑ moves it back on top', near(rects[0].top, 0), String(rects[0].top));
 
 	// Клавиатура: Enter открывает редактирование ссылки
 	await page.focus('.link-row[data-gi="0"][data-li="0"]');
@@ -432,6 +491,7 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	const maxHits = Math.max(...Object.values(faviconHits));
 	check('favicon requests: at most one per page load', maxHits <= pageLoads,
 		`${JSON.stringify(faviconHits)} loads=${pageLoads}`);
+	check('no overlapping groups at the end', !overlaps(await groupRects(page)));
 	check('no JS errors', errors.length === 0, errors.join(' | '));
 	console.log(results.join('\n'));
 	await browser.close();

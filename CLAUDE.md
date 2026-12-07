@@ -29,7 +29,8 @@ e2e/run.sh                               # browser end-to-end test (Node + Googl
   Endpoints: `/api/config` (GET/HEAD/POST, `ETag` + `If-Match` → 412 on conflict), `/api/upload/background`, `/bg`, `/api/favicon`
   (fetches icons from the sites themselves, disk cache in `<configDir>/favicons`, only hosts present in the config).
 - `web/` — `index.html`, `style.css`, `app.js` (no build step). The client sends the whole config on every change
-  (saves are queued); layout is a 12-column grid with `x/y/w/h` per group.
+  (saves are queued). Layout is masonry on 12 columns: `x`/`w` are columns, `y` is the stacking rank
+  (groups are placed in `y,x` order under the lowest group in their columns, see `computeLayout`); `h` is unused.
 
 ## Conventions
 
