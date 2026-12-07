@@ -1,0 +1,319 @@
+'use strict';
+
+/**
+ * Сквозной тест стартовой страницы в настоящем браузере (headless Chrome).
+ * Запускается через e2e/run.sh: скрипт собирает бинарь, поднимает сервер на временном конфиге и задаёт BASE_URL.
+ */
+
+const path = require('path');
+const fs = require('fs');
+const puppeteer = require('puppeteer-core');
+
+const BASE = process.env.BASE_URL || 'http://localhost:1299';
+const ROOT = path.resolve(__dirname, '..');
+const SHOTS = path.join(__dirname, 'screenshots');
+const BG = path.join(ROOT, 'web', 'background-default.png');
+const CHROME = process.env.CHROME_PATH || (process.platform === 'darwin'
+	? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+	: '/usr/bin/google-chrome');
+
+fs.mkdirSync(SHOTS, { recursive: true });
+
+const results = [];
+function check(name, ok, extra = '') {
+	results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? '  — ' + extra : ''}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config')).json());
+
+(async () => {
+	const browser = await puppeteer.launch({
+		executablePath: CHROME,
+		headless: true,
+		args: ['--no-first-run'],
+	});
+	const page = await browser.newPage();
+	await page.setViewport({ width: 1400, height: 900 });
+	await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+	const errors = [];
+	page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+	page.on('console', (m) => {
+		if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errors.push('console: ' + m.text());
+	});
+	const faviconHits = {};
+	page.on('request', (r) => {
+		const u = new URL(r.url());
+		if (u.pathname === '/api/favicon') {
+			const d = u.searchParams.get('domain');
+			faviconHits[d] = (faviconHits[d] || 0) + 1;
+		}
+	});
+
+	await page.goto(BASE, { waitUntil: 'networkidle0' });
+	await sleep(1500);
+
+	// Раскладка: группа без координат должна встать в свободный слот, а не на (0,0)
+	let c = await cfg(page);
+	const orphan = c.groups[2];
+	check('orphan group placed without overlap', orphan.x === 6 && orphan.y === 0 && orphan.w === 3,
+		JSON.stringify({ x: orphan.x, y: orphan.y, w: orphan.w }));
+	check('version and search_url saved', c.version === 1 && c.search_url.includes('%s'));
+
+	// Фавиконки через локальный прокси, без google.com
+	const iconSrcs = await page.$$eval('img.icon', (imgs) => imgs.map((i) => i.src));
+	check('no google favicon requests', iconSrcs.every((s) => !s.includes('google.com')), iconSrcs.join(' '));
+	const letters = await page.$$eval('.icon--letter', (n) => n.map((x) => x.textContent));
+	check('letter fallback for localhost link', letters.includes('L'), letters.join(','));
+	await page.screenshot({ path: `${SHOTS}/1-dark.png` });
+
+	// Поиск
+	await page.focus('#search');
+	await page.keyboard.type('hack');
+	await sleep(100);
+	const visibleRows = await page.$$eval('.link-row:not(.search-hidden)', (r) => r.map((x) => x.innerText.trim()));
+	const hint = await page.$eval('#search-hint', (n) => n.textContent);
+	check('search filters links', visibleRows.length === 1 && visibleRows[0].includes('Hacker'), visibleRows.join('|'));
+	check('search hint shows match', hint.includes('Hacker News'), hint);
+	await page.screenshot({ path: `${SHOTS}/2-search.png` });
+	await page.keyboard.press('Escape');
+	const allBack = await page.$$eval('.link-row:not(.search-hidden)', (r) => r.length);
+	check('escape clears search', allBack === 6, String(allBack));
+
+	await page.focus('#search');
+	await page.keyboard.type('zzzz');
+	const webHint = await page.$eval('#search-hint', (n) => n.textContent);
+	check('no match → web search hint', webHint.includes('search the web'), webHint);
+	await page.keyboard.press('Escape');
+
+	// Сворачивание
+	await page.click('.group[data-gi="1"] .group-title');
+	await sleep(300);
+	c = await cfg(page);
+	check('collapse via header click', c.groups[1].collapsed === true);
+	await page.click('.group[data-gi="1"] .btn-collapse');
+	await sleep(300);
+	c = await cfg(page);
+	check('expand via chevron', c.groups[1].collapsed === false);
+
+	// Режим редактирования: перенос группы
+	await page.click('#btn-edit');
+	const editLabel = await page.$eval('#btn-edit', (b) => b.textContent);
+	check('edit button shows Done', editLabel === 'Done');
+	const src = await page.$('.group[data-gi="0"] .group-header');
+	const sb = await src.boundingBox();
+	const grid = await (await page.$('#groups')).boundingBox();
+	await page.mouse.move(sb.x + 40, sb.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(sb.x + 60, sb.y + 20, { steps: 3 });
+	const placeholder = await page.$('.drop-placeholder');
+	check('drop placeholder appears while dragging', !!placeholder);
+	const targetX = grid.x + (grid.width / 12) * 9 + 40;
+	await page.mouse.move(targetX, sb.y + 10, { steps: 10 });
+	await page.screenshot({ path: `${SHOTS}/3-dragging.png` });
+	await page.mouse.up();
+	await sleep(400);
+	c = await cfg(page);
+	check('group moved to column 9', c.groups[0].x === 9 && c.groups[0].y === 0, JSON.stringify(c.groups[0].x));
+	check('drag did not toggle collapse', c.groups[0].collapsed === false);
+
+	// Перенос на занятое место отклоняется
+	const g0 = await (await page.$('.group[data-gi="0"] .group-header')).boundingBox();
+	const g1 = await (await page.$('.group[data-gi="1"]')).boundingBox();
+	await page.mouse.move(g0.x + 40, g0.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(g1.x + 30, g1.y + 10, { steps: 10 });
+	const blocked = await page.$('.drop-placeholder.blocked');
+	check('placeholder turns red over occupied cell', !!blocked);
+	await page.mouse.up();
+	await sleep(300);
+	c = await cfg(page);
+	check('blocked drop keeps position', c.groups[0].x === 9);
+
+	// Изменение ширины
+	const handle = await (await page.$('.group[data-gi="1"] .resize-handle--x')).boundingBox();
+	await page.mouse.move(handle.x + 4, handle.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(handle.x - (grid.width / 12) * 1.2, handle.y + 10, { steps: 8 });
+	await page.mouse.up();
+	await sleep(400);
+	c = await cfg(page);
+	check('resize width 3 → 2', c.groups[1].w === 2, String(c.groups[1].w));
+
+	// Добавление ссылки без схемы и без имени
+	await page.click('.group[data-gi="1"] .btn-add-link');
+	await page.waitForSelector('#modal-link[open]');
+	await page.type('#link-url', 'www.example.com/path');
+	await page.keyboard.press('Enter');
+	await sleep(400);
+	c = await cfg(page);
+	const added = c.groups[1].links.at(-1);
+	check('link URL normalized and name derived', added.url === 'https://www.example.com/path' && added.name === 'example.com',
+		JSON.stringify(added));
+
+	// javascript: отклоняется
+	await page.click('.group[data-gi="1"] .btn-add-link');
+	await page.waitForSelector('#modal-link[open]');
+	await page.type('#link-url', 'javascript:alert(1)');
+	await page.keyboard.press('Enter');
+	await sleep(200);
+	const stillOpen = await page.$('#modal-link[open]');
+	check('javascript: URL rejected', !!stillOpen);
+	await page.keyboard.press('Escape');
+	await sleep(100);
+
+	// Удаление ссылки и отмена
+	const before = (await cfg(page)).groups[1].links.length;
+	await page.click('.group[data-gi="1"] .link-row:last-child .icon-btn.danger');
+	await sleep(300);
+	const afterDel = (await cfg(page)).groups[1].links.length;
+	await page.screenshot({ path: `${SHOTS}/4-edit-toast.png` });
+	await page.click('.toast-action');
+	await sleep(400);
+	const afterUndo = (await cfg(page)).groups[1].links.length;
+	check('delete link + undo', afterDel === before - 1 && afterUndo === before, `${before}/${afterDel}/${afterUndo}`);
+
+	// Перетаскивание ссылки между группами (HTML5 DnD)
+	const fromRow = await page.$('.group[data-gi="1"] .link-row');
+	const toList = await page.$('.group[data-gi="2"] .links');
+	await page.setDragInterception(true);
+	await fromRow.dragAndDrop(toList);
+	await page.setDragInterception(false);
+	await sleep(400);
+	c = await cfg(page);
+	const movedLink = c.groups[2].links.map((l) => l.name);
+	check('link dragged to another group', movedLink.includes('Yandex'), movedLink.join(','));
+
+	// Новая группа
+	await page.click('#btn-add-group');
+	await page.waitForSelector('#modal-group[open]');
+	await page.keyboard.type('Tools');
+	await page.keyboard.press('Enter');
+	await sleep(400);
+	c = await cfg(page);
+	const tools = c.groups.at(-1);
+	check('new group added with name', tools.name === 'Tools' && tools.w === 3, JSON.stringify(tools));
+
+	// Клавиатура: перестановка ссылки Alt+↓ и фокус остаётся на ней
+	c = await cfg(page);
+	const firstName = c.groups[0].links[0].name;
+	await page.focus('.link-row[data-gi="0"][data-li="0"]');
+	await page.keyboard.down('Alt');
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.up('Alt');
+	await sleep(400);
+	c = await cfg(page);
+	const focused = await page.evaluate(() => {
+		const a = document.activeElement;
+		return a && a.classList.contains('link-row') ? `${a.dataset.gi}:${a.dataset.li}` : String(a && a.tagName);
+	});
+	check('Alt+↓ moves link and keeps focus', c.groups[0].links[1].name === firstName && focused === '0:1',
+		`${c.groups[0].links.map((l) => l.name).join(',')} focus=${focused}`);
+
+	// Клавиатура: перемещение группы Alt+↓
+	const yBefore = c.groups[1].y;
+	await page.focus('.group[data-gi="1"] .group-header');
+	await page.keyboard.down('Alt');
+	await page.keyboard.press('ArrowDown');
+	await page.keyboard.up('Alt');
+	await sleep(400);
+	c = await cfg(page);
+	check('Alt+↓ on group header moves group down', c.groups[1].y === yBefore + 1, `${yBefore} → ${c.groups[1].y}`);
+
+	// Клавиатура: Enter открывает редактирование ссылки
+	await page.focus('.link-row[data-gi="0"][data-li="0"]');
+	await page.keyboard.press('Enter');
+	const linkDialog = await page.waitForSelector('#modal-link[open]', { timeout: 2000 }).catch(() => null);
+	check('Enter on link row opens edit dialog', !!linkDialog);
+	await page.keyboard.press('Escape');
+	await sleep(100);
+
+	// Настройки: предпросмотр и откат
+	await page.click('#btn-settings');
+	await page.waitForSelector('#modal-settings[open]');
+	await page.$eval('#bg-value', (i) => { i.value = '#550000'; i.dispatchEvent(new Event('input')); });
+	const preview = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+	await page.keyboard.press('Escape');
+	await sleep(200);
+	const restored = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+	check('settings preview + cancel restores', preview === 'rgb(85, 0, 0)' && restored !== preview, `${preview} → ${restored}`);
+
+	// Загрузка фона: до Save на сервер ничего не уходит
+	await page.click('#btn-settings');
+	await page.waitForSelector('#modal-settings[open]');
+	const input = await page.$('#bg-file');
+	await input.uploadFile(BG);
+	await sleep(300);
+	const bgBeforeSave = (await cfg(page)).background;
+	await page.click('#form-settings .btn-primary');
+	await sleep(800);
+	c = await cfg(page);
+	check('bg not uploaded before save', !bgBeforeSave.startsWith('url('), bgBeforeSave);
+	check('bg saved as cache-busted url', /^url\(\/bg\?v=\d+\)$/.test(c.background), c.background);
+	const hasImage = await page.evaluate(() => document.body.classList.contains('has-image'));
+	check('glass mode enabled', hasImage);
+
+	await page.click('#btn-edit');
+	await sleep(300);
+	await page.screenshot({ path: `${SHOTS}/5-image-glass.png` });
+
+	// Две вкладки: изменение из другой вкладки подтягивается при возврате, устаревшее сохранение не затирает
+	const other = await browser.newPage();
+	await other.goto(BASE, { waitUntil: 'networkidle0' });
+	await other.evaluate(() => {
+		state.groups[0].name = 'Renamed elsewhere';
+		saveConfig();
+	});
+	await sleep(400);
+	await page.bringToFront();
+	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+	await sleep(600);
+	const refreshedTitle = await page.$eval('.group[data-gi="0"] .group-title', (n) => n.textContent);
+	check('tab picks up changes made elsewhere', refreshedTitle === 'Renamed elsewhere', refreshedTitle);
+
+	await other.evaluate(() => {
+		state.groups[0].name = 'Second change';
+		saveConfig();
+	});
+	await sleep(400);
+	await page.evaluate(() => {
+		state.groups[0].collapsed = !state.groups[0].collapsed;
+		saveConfig();
+	});
+	await sleep(600);
+	c = await cfg(page);
+	const conflictToast = await page.$eval('#toasts', (n) => n.textContent);
+	check('stale save rejected with Reload toast', c.groups[0].name === 'Second change' && conflictToast.includes('Reload'),
+		`${c.groups[0].name} / ${conflictToast}`);
+	await other.close();
+
+	// Светлая тема (фон без картинки)
+	await page.evaluate(async () => {
+		const c = await (await fetch('/api/config')).json();
+		c.background = '';
+		await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) });
+	});
+	await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+	await page.reload({ waitUntil: 'networkidle0' });
+	await sleep(800);
+	await page.screenshot({ path: `${SHOTS}/6-light.png` });
+
+	// Узкий экран
+	await page.setViewport({ width: 420, height: 900 });
+	await sleep(300);
+	const scrollW = await page.evaluate(() => document.documentElement.scrollWidth);
+	check('no horizontal scroll on mobile', scrollW <= 420, String(scrollW));
+	await page.screenshot({ path: `${SHOTS}/7-mobile.png`, fullPage: true });
+
+	const maxHits = Math.max(...Object.values(faviconHits));
+	check('favicon requests are cached by browser', maxHits <= 2, JSON.stringify(faviconHits));
+	check('no JS errors', errors.length === 0, errors.join(' | '));
+	console.log(results.join('\n'));
+	await browser.close();
+	const failed = results.filter((r) => r.startsWith('FAIL')).length;
+	console.log(`\n${results.length - failed}/${results.length} passed, screenshots in ${SHOTS}`);
+	process.exit(failed ? 1 : 0);
+})().catch((e) => {
+	console.log(results.join('\n'));
+	console.error('SCRIPT ERROR', e);
+	process.exit(1);
+});

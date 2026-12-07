@@ -133,12 +133,16 @@ func (f *faviconService) get(ctx context.Context, host string) ([]byte, error) {
 	return data, nil
 }
 
-// fetch ищет иконку: сначала объявленную в HTML главной страницы, затем /favicon.ico по https и http.
+// fetch ищет иконку: сначала объявленную в HTML главной страницы (https, иначе http), затем /favicon.ico.
 func (f *faviconService) fetch(ctx context.Context, host string) ([]byte, error) {
 	var candidates []string
-	if page, err := f.download(ctx, "https://"+host+"/"); err == nil {
-		base, _ := url.Parse("https://" + host + "/")
-		candidates = append(candidates, iconLinks(base, page)...)
+	for _, scheme := range []string{"https", "http"} {
+		pageURL := scheme + "://" + host + "/"
+		if page, err := f.download(ctx, pageURL); err == nil {
+			base, _ := url.Parse(pageURL)
+			candidates = append(candidates, iconLinks(base, page)...)
+			break
+		}
 	}
 	candidates = append(candidates, "https://"+host+"/favicon.ico", "http://"+host+"/favicon.ico")
 
