@@ -15,6 +15,8 @@ with a custom background and per-group colors, and jump to any link from the key
 - **Background** — theme default (follows the system light/dark setting), solid color, any CSS value, or uploaded image;
   groups get a frosted-glass look over images
 - **Undo** — deleting a group or link shows a toast with an Undo button
+- **Safe with several tabs** — a tab picks up changes made elsewhere when you return to it; a save based on
+  an outdated version is rejected instead of silently overwriting newer changes
 - **Responsive** — on narrow screens groups stack in a simple column layout
 - **Service mode** — install as a system service (launchd / systemd / Task Scheduler); re-running `--install` updates the binary and restarts the service automatically
 
@@ -155,6 +157,16 @@ Click **Edit** in the bottom-right toolbar to enter edit mode. Available actions
 | Background, web search | Click **Settings** in the toolbar |
 | Leave edit mode | Click **Done** or press `Esc` |
 
+Keyboard (edit mode, `Tab` to a group header or a link):
+
+| Keys | On a link | On a group header |
+|------|-----------|-------------------|
+| `Alt+↑` / `Alt+↓` | Move up/down (into the neighbouring group at the edge) | Move the group |
+| `Alt+←` / `Alt+→` | — | Move the group |
+| `Alt+Shift+arrows` | — | Resize the group |
+| `Enter` | Edit link | Edit group |
+| `Delete` / `Backspace` | Delete link | Delete group |
+
 Moving and resizing groups is available on wide screens only.
 
 ## Building
@@ -169,5 +181,6 @@ GOOS=windows go build -o start-page.exe .
 ## Testing
 
 ```bash
-go test ./...
+go test -race ./...   # unit tests
+e2e/run.sh            # end-to-end test in headless Chrome (needs Node.js), see e2e/README.md
 ```

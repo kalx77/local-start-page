@@ -2,6 +2,8 @@ package server
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -48,12 +50,19 @@ func registerHandlers(mux *http.ServeMux, configPath string, webFS fs.FS) {
 
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
-		case http.MethodGet:
-			cfg, err := config.Load(configPath)
+		case http.MethodGet, http.MethodHead:
+			data, err := os.ReadFile(configPath)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			cfg, err := config.Parse(data)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("ETag", etagOf(data))
+			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, cfg)
 
 		case http.MethodPost:
@@ -72,12 +81,13 @@ func registerHandlers(mux *http.ServeMux, configPath string, webFS fs.FS) {
 				return
 			}
 			writeMu.Lock()
-			err := config.Save(configPath, &cfg)
+			etag, status, err := saveIfMatch(configPath, &cfg, r.Header.Get("If-Match"))
 			writeMu.Unlock()
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, err.Error(), status)
 				return
 			}
+			w.Header().Set("ETag", etag)
 			w.WriteHeader(http.StatusNoContent)
 
 		default:
@@ -141,6 +151,34 @@ func registerHandlers(mux *http.ServeMux, configPath string, webFS fs.FS) {
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// etagOf возвращает ETag для содержимого файла конфигурации.
+func etagOf(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+// saveIfMatch сохраняет конфиг, если ifMatch пуст или совпадает с ETag текущего файла.
+// Возвращает ETag сохранённого файла; при конфликте — статус 412.
+func saveIfMatch(path string, cfg *config.Config, ifMatch string) (string, int, error) {
+	if ifMatch != "" && ifMatch != "*" {
+		current, err := os.ReadFile(path)
+		if err != nil {
+			return "", http.StatusInternalServerError, err
+		}
+		if etagOf(current) != ifMatch {
+			return "", http.StatusPreconditionFailed, errors.New("config was changed elsewhere, reload the page")
+		}
+	}
+	if err := config.Save(path, cfg); err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	return etagOf(saved), 0, nil
 }
 
 // replaceBackground записывает новый фон во временный файл и атомарно переименовывает его.

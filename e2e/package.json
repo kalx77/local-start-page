@@ -1,0 +1,11 @@
+{
+	"name": "local-start-page-e2e",
+	"private": true,
+	"description": "Browser end-to-end test for local-start-page",
+	"scripts": {
+		"test": "./run.sh"
+	},
+	"dependencies": {
+		"puppeteer-core": "^23.11.1"
+	}
+}

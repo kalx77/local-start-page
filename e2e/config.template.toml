@@ -1,0 +1,43 @@
+background = "#0f0f1a"
+port = 0
+
+[[group]]
+name = "Dev"
+x = 0
+y = 0
+w = 3
+h = 1
+  [[group.link]]
+  name = "GitHub"
+  url = "https://github.com"
+  icon = ""
+  [[group.link]]
+  name = "Go Docs"
+  url = "https://pkg.go.dev"
+  icon = "📖"
+  [[group.link]]
+  name = "Local thing"
+  url = "http://localhost:9999"
+  icon = ""
+
+[[group]]
+name = "News"
+x = 3
+y = 0
+w = 3
+h = 1
+  [[group.link]]
+  name = "Yandex"
+  url = "https://ya.ru"
+  icon = ""
+  [[group.link]]
+  name = "Hacker News"
+  url = "https://news.ycombinator.com"
+  icon = ""
+
+[[group]]
+name = "Orphan without position"
+  [[group.link]]
+  name = "Wikipedia"
+  url = "https://wikipedia.org"
+  icon = ""

@@ -81,6 +81,15 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
+// Parse разбирает конфигурацию из уже прочитанного содержимого файла.
+func Parse(data []byte) (*Config, error) {
+	var cfg Config
+	if _, err := toml.Decode(string(data), &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
 // Save атомарно записывает конфигурацию: сначала во временный файл в той же директории,
 // затем переименовывает его поверх целевого. При сбое старый файл остаётся нетронутым.
 func Save(path string, cfg *Config) error {

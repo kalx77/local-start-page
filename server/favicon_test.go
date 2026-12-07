@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,9 +14,16 @@ import (
 )
 
 // redirectTransport перенаправляет все исходящие запросы на тестовый сервер, сохраняя путь.
-type redirectTransport struct{ target *url.URL }
+// При failHTTPS запросы по https завершаются ошибкой, как у сайта без TLS.
+type redirectTransport struct {
+	target    *url.URL
+	failHTTPS bool
+}
 
 func (rt redirectTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if rt.failHTTPS && r.URL.Scheme == "https" {
+		return nil, errors.New("connection refused")
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Scheme = rt.target.Scheme
 	r2.URL.Host = rt.target.Host
@@ -191,5 +199,25 @@ func TestIconLinks(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("[%d] got %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestFavicon_HTTPOnlySiteUsesIconFromHTML(t *testing.T) {
+	site := http.NewServeMux()
+	site.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`<link rel="icon" href="/img/i.png">`))
+	})
+	site.HandleFunc("/img/i.png", func(w http.ResponseWriter, r *http.Request) { w.Write(pngHeader) })
+	client, _ := fakeSite(t, site)
+	client.Transport = redirectTransport{target: client.Transport.(redirectTransport).target, failHTTPS: true}
+	svc := newFaviconService(t.TempDir(), client)
+
+	w := getFavicon(t, svc, faviconConfig(t), "example.com")
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", w.Code)
 	}
 }

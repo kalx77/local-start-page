@@ -97,19 +97,59 @@ async function api(path, options = {}) {
 }
 
 let saveChain = Promise.resolve();
+let configETag = null;
+let conflict = false;
 
-/** Сохранения выстраиваются в очередь, чтобы более старое состояние не перезаписало новое. */
+/** Показывает конфликт версий и останавливает дальнейшие сохранения до перезагрузки страницы. */
+function showConflict() {
+	if (conflict) return;
+	conflict = true;
+	toast('The config was changed in another tab or program. Reload to continue editing.', {
+		error: true,
+		timeout: 120000,
+		action: { label: 'Reload', run: () => window.location.reload() },
+	});
+}
+
+/**
+ * Сохранения выстраиваются в очередь, чтобы более старое состояние не перезаписало новое.
+ * Каждое сохранение отправляет If-Match с последним известным ETag: чужие изменения не затираются.
+ */
 function saveConfig() {
+	if (conflict) return saveChain;
 	const body = JSON.stringify(state);
 	saveChain = saveChain
-		.then(() => api('/api/config', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body,
-		}))
+		.then(async () => {
+			if (conflict) return;
+			const headers = { 'Content-Type': 'application/json' };
+			if (configETag) headers['If-Match'] = configETag;
+			const res = await fetch('/api/config', { method: 'POST', headers, body });
+			if (res.status === 412) {
+				showConflict();
+				return;
+			}
+			if (!res.ok) throw new Error((await res.text()).trim() || `${res.status} ${res.statusText}`);
+			configETag = res.headers.get('ETag') || configETag;
+		})
 		.catch((err) => toast(`Could not save: ${err.message}`, { error: true, timeout: 8000 }));
 	return saveChain;
 }
+
+/** При возвращении на вкладку подтягивает конфиг, если его изменили в другом месте. Ошибки сети игнорируются. */
+async function refreshIfChanged() {
+	if (document.hidden || conflict || gesture || document.querySelector('dialog[open]')) return;
+	await saveChain;
+	try {
+		const res = await fetch('/api/config', { method: 'HEAD' });
+		const etag = res.ok ? res.headers.get('ETag') : null;
+		if (etag && configETag && etag !== configETag) await loadConfig();
+	} catch {
+		return;
+	}
+}
+
+document.addEventListener('visibilitychange', refreshIfChanged);
+window.addEventListener('focus', refreshIfChanged);
 
 function commit() {
 	saveConfig();
@@ -119,6 +159,7 @@ function commit() {
 async function loadConfig() {
 	try {
 		const res = await api('/api/config');
+		configETag = res.headers.get('ETag');
 		state = await res.json();
 	} catch (err) {
 		toast(`Could not load config: ${err.message}`, { error: true, timeout: 15000 });
@@ -315,11 +356,22 @@ function hexLuminance(color) {
 
 // ── Render ─────────────────────────────────────────────────────────────────
 
+/** Элемент, который должен получить фокус после следующей перерисовки (для клавиатурных действий). */
+let pendingFocus = null;
+
 function render() {
 	const container = $('groups');
 	container.replaceChildren(...state.groups.map(renderGroup));
 	$('empty').classList.toggle('hidden', state.groups.length > 0);
 	applySearch();
+	if (pendingFocus) {
+		const { gi, li } = pendingFocus;
+		const selector = li == null
+			? `.group[data-gi="${gi}"] .group-header`
+			: `.link-row[data-gi="${gi}"][data-li="${li}"]`;
+		document.querySelector(selector)?.focus();
+		pendingFocus = null;
+	}
 }
 
 function renderGroup(group, gi) {
@@ -357,6 +409,11 @@ function renderGroup(group, gi) {
 		toggleCollapse(gi);
 	});
 	header.addEventListener('pointerdown', (e) => startMove(e, gi));
+	header.addEventListener('keydown', (e) => onGroupKey(e, gi));
+	if (isEditing()) {
+		header.tabIndex = 0;
+		header.title = 'Alt+arrows: move · Alt+Shift+arrows: resize · Enter: edit · Delete: remove';
+	}
 
 	const list = el('ul', 'links');
 	list.dataset.gi = gi;
@@ -386,8 +443,14 @@ function renderLink(link, gi, li) {
 	row.dataset.gi = gi;
 	row.dataset.li = li;
 	row.draggable = isEditing();
+	if (isEditing()) {
+		row.tabIndex = 0;
+		row.title = 'Drag or Alt+↑/↓ to move · Enter: edit · Delete: remove';
+	}
+	row.addEventListener('keydown', (e) => onLinkKey(e, gi, li));
 
 	const a = el('a', 'link-anchor');
+	if (isEditing()) a.tabIndex = -1;
 	a.href = link.url;
 	a.target = '_blank';
 	a.rel = 'noopener noreferrer';
@@ -618,6 +681,73 @@ function onLinkDrop(e) {
 	commit();
 }
 
+// ── Keyboard editing ───────────────────────────────────────────────────────
+
+function groupsInVisualOrder() {
+	return state.groups
+		.map((g, i) => i)
+		.sort((a, b) => state.groups[a].y - state.groups[b].y || state.groups[a].x - state.groups[b].x);
+}
+
+/** Сдвигает ссылку на позицию вверх/вниз; на краю группы переносит её в соседнюю группу. */
+function moveLinkBy(gi, li, dir) {
+	const links = state.groups[gi].links;
+	const target = li + dir;
+	if (target >= 0 && target < links.length) {
+		[links[li], links[target]] = [links[target], links[li]];
+		pendingFocus = { gi, li: target };
+	} else {
+		const order = groupsInVisualOrder();
+		const next = order[order.indexOf(gi) + dir];
+		if (next === undefined) return;
+		const [link] = links.splice(li, 1);
+		const dest = state.groups[next];
+		dest.collapsed = false;
+		if (dir < 0) dest.links.push(link);
+		else dest.links.unshift(link);
+		pendingFocus = { gi: next, li: dir < 0 ? dest.links.length - 1 : 0 };
+	}
+	commit();
+}
+
+function onLinkKey(e, gi, li) {
+	if (!isEditing() || e.target !== e.currentTarget) return;
+	if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+		e.preventDefault();
+		moveLinkBy(gi, li, e.key === 'ArrowUp' ? -1 : 1);
+	} else if (e.key === 'Enter') {
+		e.preventDefault();
+		openLinkModal(gi, li);
+	} else if (e.key === 'Delete' || e.key === 'Backspace') {
+		e.preventDefault();
+		deleteLink(gi, li);
+	}
+}
+
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+
+function onGroupKey(e, gi) {
+	if (!isEditing() || e.target !== e.currentTarget) return;
+	const g = state.groups[gi];
+	if (e.altKey && ARROWS[e.key]) {
+		e.preventDefault();
+		const [dx, dy] = ARROWS[e.key];
+		const next = e.shiftKey
+			? { x: g.x, y: g.y, w: g.w + dx, h: g.h + dy }
+			: { x: g.x + dx, y: g.y + dy, w: g.w, h: g.h };
+		if (next.w < 1 || next.h < 1 || !fits(next.x, next.y, next.w, next.h, occupiedCells(gi))) return;
+		Object.assign(g, next);
+		pendingFocus = { gi };
+		commit();
+	} else if (e.key === 'Enter') {
+		e.preventDefault();
+		openGroupModal(gi);
+	} else if (e.key === 'Delete' || e.key === 'Backspace') {
+		e.preventDefault();
+		deleteGroup(gi);
+	}
+}
+
 // ── Edit mode ──────────────────────────────────────────────────────────────
 
 function setEditing(on) {
@@ -625,11 +755,8 @@ function setEditing(on) {
 	const btn = $('btn-edit');
 	btn.textContent = on ? 'Done' : 'Edit';
 	btn.setAttribute('aria-pressed', String(on));
-	document.querySelectorAll('.link-row').forEach((r) => { r.draggable = on; });
-	if (on && $('search').value) {
-		$('search').value = '';
-		applySearch();
-	}
+	if (on && $('search').value) $('search').value = '';
+	render();
 }
 
 $('btn-edit').addEventListener('click', () => setEditing(!isEditing()));
