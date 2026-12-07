@@ -46,7 +46,7 @@ type Link struct {
 }
 
 const defaultConfig = `version = 1
-background = "#0f0f1a"
+background = "url(/background-default.png)"
 search_url = "https://www.google.com/search?q=%s"
 port = 1221
 
