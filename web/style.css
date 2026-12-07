@@ -73,6 +73,7 @@ body:not(.editing) .edit-only { display: none !important; }
 /* ── Clock ──────────────────────────────────────────────────────────────── */
 
 .clock {
+	--clock-scale: 1;
 	text-align: center;
 	margin: 0 0 28px;
 	user-select: none;
@@ -80,7 +81,7 @@ body:not(.editing) .edit-only { display: none !important; }
 
 .clock-time {
 	display: block;
-	font-size: clamp(3rem, 8vw, 5.5rem);
+	font-size: calc(clamp(3rem, 8vw, 5.5rem) * var(--clock-scale));
 	font-weight: 200;
 	line-height: 1;
 	letter-spacing: -0.02em;
@@ -88,10 +89,12 @@ body:not(.editing) .edit-only { display: none !important; }
 }
 
 .clock-date {
-	margin-top: 10px;
-	font-size: 1rem;
+	margin-top: calc(10px * var(--clock-scale));
+	font-size: calc(1rem * max(0.85, var(--clock-scale)));
 	color: var(--muted);
 }
+
+.clock-time.hidden + .clock-date { margin-top: 0; font-size: calc(1.25rem * var(--clock-scale)); }
 
 body.has-image .clock { color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45); }
 body.has-image .clock-date { color: rgba(255, 255, 255, 0.85); }
@@ -609,6 +612,11 @@ dialog::backdrop {
 .modal-box code { font-size: 0.78rem; }
 
 .input-row { display: flex; gap: 8px; align-items: center; }
+.checkbox-row { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+
+.modal-box input[type="range"] { width: 100%; accent-color: var(--accent); }
+.modal-box input[type="range"]:disabled { opacity: 0.4; }
+.modal-box output { color: var(--text); font-variant-numeric: tabular-nums; }
 
 .modal-box label.checkbox {
 	flex-direction: row;

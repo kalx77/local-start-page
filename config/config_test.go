@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kalx77/local-start-page/config"
@@ -205,6 +206,11 @@ func TestValidate(t *testing.T) {
 		{"tiles view", config.Config{Groups: []config.Group{{View: config.ViewTiles}}}, false},
 		{"list view", config.Config{Groups: []config.Group{{View: config.ViewList}}}, false},
 		{"unknown view", config.Config{Groups: []config.Group{{View: "cards"}}}, true},
+		{"clock size default", config.Config{ClockSize: 0}, false},
+		{"clock size ok", config.Config{ClockSize: 150}, false},
+		{"clock size too small", config.Config{ClockSize: 20}, true},
+		{"clock size too big", config.Config{ClockSize: 500}, true},
+		{"future version", config.Config{Version: config.Version + 1}, true},
 	}
 	for _, tc := range cases {
 		err := tc.cfg.Validate()
@@ -237,5 +243,31 @@ func TestSave_MissingDirFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "no-such-dir", "config.toml")
 	if err := config.Save(path, &config.Config{}); err == nil {
 		t.Error("expected error for missing directory")
+	}
+}
+
+func TestSave_OmitsLegacyHideClock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := config.Save(path, &config.Config{HideTime: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "hide_clock") {
+		t.Errorf("legacy hide_clock must not be written when false:\n%s", data)
+	}
+	if !strings.Contains(string(data), "hide_time = true") {
+		t.Errorf("hide_time not saved:\n%s", data)
+	}
+}
+
+func TestLoad_LegacyHideClock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	os.WriteFile(path, []byte("version = 1\nhide_clock = true\n"), 0644)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HideClock {
+		t.Error("legacy hide_clock must still be readable for migration")
 	}
 }

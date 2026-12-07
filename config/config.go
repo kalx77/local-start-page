@@ -15,14 +15,25 @@ const GridCols = 12
 const maxGridRow = 1000
 
 // Version — текущая версия формата конфигурации; фронтенд ориентируется на неё при миграциях.
-const Version = 1
+const Version = 2
+
+// MinClockSize и MaxClockSize — допустимый масштаб часов в процентах (0 означает 100%).
+const (
+	MinClockSize = 50
+	MaxClockSize = 200
+)
 
 // Config — корневая структура файла конфигурации.
+// HideClock — устаревшее поле версии 1: фронтенд переносит его в HideTime и HideDate.
 type Config struct {
 	Version    int     `toml:"version"    json:"version"`
 	Background string  `toml:"background" json:"background"`
 	SearchURL  string  `toml:"search_url" json:"search_url"`
-	HideClock  bool    `toml:"hide_clock" json:"hide_clock"`
+	HideClock  bool    `toml:"hide_clock,omitempty" json:"hide_clock,omitempty"`
+	HideTime   bool    `toml:"hide_time"  json:"hide_time"`
+	HideDate   bool    `toml:"hide_date"  json:"hide_date"`
+	ClockSize  int     `toml:"clock_size" json:"clock_size"`
+	HideSearch bool    `toml:"hide_search" json:"hide_search"`
 	Port       int     `toml:"port"       json:"port"`
 	Groups     []Group `toml:"group"      json:"groups"`
 }
@@ -53,7 +64,7 @@ type Link struct {
 	Icon string `toml:"icon" json:"icon"`
 }
 
-const defaultConfig = `version = 1
+const defaultConfig = `version = 2
 background = "url(/background-default.png)"
 search_url = "https://www.google.com/search?q=%s"
 port = 1221
@@ -137,6 +148,9 @@ func Save(path string, cfg *Config) error {
 func (c *Config) Validate() error {
 	if c.Version < 0 || c.Version > Version {
 		return fmt.Errorf("unsupported config version %d (max %d)", c.Version, Version)
+	}
+	if c.ClockSize != 0 && (c.ClockSize < MinClockSize || c.ClockSize > MaxClockSize) {
+		return fmt.Errorf("clock_size %d out of range %d..%d", c.ClockSize, MinClockSize, MaxClockSize)
 	}
 	if c.Port < 0 || c.Port > 65535 {
 		return fmt.Errorf("port %d out of range 0..65535", c.Port)

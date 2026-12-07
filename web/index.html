@@ -14,7 +14,7 @@
 			<div id="clock-date" class="clock-date"></div>
 		</header>
 
-		<div class="search">
+		<div id="search-box" class="search">
 			<svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
 				<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
 			</svg>
@@ -98,11 +98,19 @@
 			<label>Background image
 				<input id="bg-file" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif">
 			</label>
-			<label>Web search URL (<code>%s</code> is replaced with the query)
+			<label><span>Web search URL (<code>%s</code> is replaced with the query)</span>
 				<input id="search-url" type="text" inputmode="url" placeholder="https://www.google.com/search?q=%s">
 			</label>
-			<label class="checkbox">
-				<input id="show-clock" type="checkbox" checked> Show clock and date
+			<div class="field">
+				<span class="field-label">Header</span>
+				<div class="checkbox-row">
+					<label class="checkbox"><input id="show-search" type="checkbox" checked> Search</label>
+					<label class="checkbox"><input id="show-time" type="checkbox" checked> Time</label>
+					<label class="checkbox"><input id="show-date" type="checkbox" checked> Date</label>
+				</div>
+			</div>
+			<label><span>Clock size <output id="clock-size-value" for="clock-size">100%</output></span>
+				<input id="clock-size" type="range" min="50" max="200" step="10" value="100">
 			</label>
 			<div class="modal-actions">
 				<button class="btn" type="button" data-close>Cancel</button>
