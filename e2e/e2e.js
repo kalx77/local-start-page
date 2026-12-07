@@ -148,6 +148,17 @@ const cfg = async (page) => page.evaluate(async () => (await fetch('/api/config'
 	c = await cfg(page);
 	check('resize width 3 → 2', c.groups[1].w === 2, String(c.groups[1].w));
 
+	// Длинные имена переносятся, а не обрезаются
+	const wrapInfo = await page.evaluate(() => {
+		const nodes = [...document.querySelectorAll('.group-title, .link-name')];
+		const overflowing = nodes.filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent);
+		const hn = nodes.find((n) => n.textContent === 'Hacker News');
+		return { overflowing, hnLines: hn ? Math.round(hn.getBoundingClientRect().height / 20) : 0 };
+	});
+	check('names wrap instead of being cut', wrapInfo.overflowing.length === 0 && wrapInfo.hnLines >= 2,
+		`overflowing=${wrapInfo.overflowing.join('|')} hnLines=${wrapInfo.hnLines}`);
+	await page.screenshot({ path: `${SHOTS}/3b-wrapped-names.png` });
+
 	// Добавление ссылки без схемы и без имени
 	await page.click('.group[data-gi="1"] .btn-add-link');
 	await page.waitForSelector('#modal-link[open]');
