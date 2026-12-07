@@ -207,7 +207,7 @@ body.editing .group:hover { border-color: var(--accent); }
 
 .group-header {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 6px;
 	min-height: 26px;
 	margin-bottom: 8px;
@@ -245,13 +245,18 @@ body.gesture, body.gesture * { cursor: grabbing !important; user-select: none !i
 	text-transform: uppercase;
 	color: var(--text);
 	opacity: 0.8;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	padding: 3px 0;
+	line-height: 1.3;
+	overflow-wrap: break-word;
+	text-wrap: balance;
 }
+
+.group-header .edit-btns { margin-top: -3px; }
 
 .group-count {
 	display: none;
+	margin-top: 1px;
+	flex-shrink: 0;
 	font-size: 0.72rem;
 	color: var(--muted);
 	padding: 1px 7px;
@@ -276,7 +281,7 @@ body.gesture, body.gesture * { cursor: grabbing !important; user-select: none !i
 
 .link-row {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 4px;
 	border-radius: var(--radius-sm);
 	position: relative;
@@ -284,7 +289,7 @@ body.gesture, body.gesture * { cursor: grabbing !important; user-select: none !i
 
 .link-anchor {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 10px;
 	flex: 1;
 	min-width: 0;
@@ -304,10 +309,12 @@ body.has-image .group:not(.group--custom) .search-active .link-anchor { backgrou
 
 .link-name {
 	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	line-height: 20px;
+	overflow-wrap: break-word;
+	text-wrap: pretty;
 }
+
+.link-row > .edit-btns { margin-top: 4px; flex-shrink: 0; }
 
 .icon {
 	width: 20px;
@@ -345,7 +352,7 @@ body.editing .link-row { cursor: grab; }
 .links.drop-end { position: relative; }
 .links.drop-end::after { bottom: -2px; }
 
-.drag-grip { color: var(--muted); display: inline-flex; }
+.drag-grip { color: var(--muted); display: inline-flex; margin-top: 9px; }
 
 body:not(.editing) .links:empty::before {
 	grid-column: 1 / -1;
@@ -384,18 +391,17 @@ body:not(.editing) .links:empty::before {
 
 .links--tiles .icon--letter { font-size: 1rem; }
 
+.links--tiles .link-anchor { align-items: center; }
+
 .links--tiles .link-name {
 	max-width: 100%;
-	white-space: normal;
-	overflow-wrap: anywhere;
 	line-height: 1.25;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
+	text-wrap: balance;
 }
 
 .links--tiles .edit-btns {
 	position: absolute;
+	margin-top: 0;
 	z-index: 1;
 	top: -6px;
 	right: -6px;
